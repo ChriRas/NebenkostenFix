@@ -817,3 +817,13 @@ def test_die_anleitung_zum_servermodus_nennt_den_schluesselbund_von_macos():
     assert 'Unter macOS fehlt' not in text
     for wort in ('Schlüsselbund', 'Immer erlauben', 'Ablehnen', 'Ablage → Abmelden'):
         assert wort in text, wort
+
+
+def test_die_anleitung_sagt_dass_die_geraete_sitzung_offen_bleibt():
+    """Review zu #57: Mit Häkchen läuft die Sitzung nicht mehr nach der
+    Leerlauf-Grenze ab, solange die App etwa einmal am Tag erneuert."""
+    text = ' '.join((WURZEL / 'docs' / 'servermodus.md').read_text(encoding='utf-8').split())
+    assert 'meldet sich die App beim Start und nach der Leerlauf-Grenze selbst an' not in text
+    assert 'Die App meldet sich beim nächsten Klick selbst wieder an' not in text
+    for wort in ('bleibt die Sitzung offen', 'einmal am Tag', '24 Stunden'):
+        assert wort in text, wort

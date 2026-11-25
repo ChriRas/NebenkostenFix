@@ -111,7 +111,7 @@ speichert keine Passwörter; Cookies liegen im WebView2-Profil unter
 `%LOCALAPPDATA%\NebenkostenFix\WebView2`.
 
 Mit dem Häkchen **Angemeldet bleiben** auf der Anmeldeseite meldet sich die App beim Start
-und nach der Leerlauf-Grenze selbst an:
+selbst an, und die Leerlauf-Grenze meldet sie nicht mehr ab:
 
 - Das Häkchen gibt es nur in der App, nicht im Browser. Die App nennt sich dafür im
   User-Agent (`NebenkostenFix-Desktop/<Version>`), aber nur, wenn sie den Speicher des
@@ -146,11 +146,17 @@ und nach der Leerlauf-Grenze selbst an:
 - Die stille Anmeldung nimmt der Server nur aus dem Fenster der App an. Ein Link aus einer
   Mail oder von einer anderen Seite meldet niemanden an, und wer im Browser schon mit einem
   anderen Konto angemeldet ist, bleibt es.
-- Mit Häkchen schützt die Leerlauf-Grenze einen unbeaufsichtigten Rechner nicht mehr: Die
-  App meldet sich beim nächsten Klick selbst wieder an, und die Seite warnt nicht mehr, dass
-  sie abmeldet.
-  Wer den Rechner unbeaufsichtigt lässt, sperrt ihn oder meldet sich ab. Deshalb gehört das
-  Häkchen nur auf einen Rechner, den sonst niemand benutzt.
+- Mit Häkchen bleibt die Sitzung offen, auch über die Leerlauf-Grenze hinaus. Die Seite
+  warnt nicht, dass sie abmeldet, und nach einer Pause lädt das Fenster nicht neu. Damit
+  das Token trotzdem rotiert und „Zuletzt benutzt“ stimmt, erneuert die App das Gerät etwa
+  einmal am Tag im Hintergrund (nach 20 Stunden, ohne das Fenster). Offen hält der Server
+  die Sitzung nur bis 24 Stunden nach der letzten Erneuerung. Danach gilt die Grenze wieder:
+  Der erste Klick nach Ablauf führt kurz über die Anmeldeseite, und die App meldet sich
+  dabei selbst wieder an. Das betrifft etwa eine ältere App oder einen Rechner, der lange im
+  Ruhezustand war.
+  Einen unbeaufsichtigten Rechner schützt die Leerlauf-Grenze mit Häkchen also nicht. Wer
+  ihn allein lässt, sperrt ihn oder meldet sich ab. Deshalb gehört das Häkchen nur auf
+  einen Rechner, den sonst niemand benutzt.
 - Über `http://` geht das Gerätetoken bei jedem Start unverschlüsselt durchs Netz, wie sonst
   das Passwort, nur länger gültig. Außerhalb des eigenen Netzes nur mit `https://`. Die
   Anmeldeseite der App sagt das unter dem Häkchen, außer mit `BEHIND_HTTPS=1`.
@@ -278,7 +284,8 @@ Ein Rechner mit Windows 10 oder 11 reicht, dazu ein NebenkostenFix-Server im Net
    Dann mit **Angemeldet bleiben** anmelden: In der Anmeldeinformationsverwaltung steht der
    Eintrag `NebenkostenFix`, der Neustart fragt nicht nach dem Passwort. Mit
    `SITZUNG_LEERLAUF_MIN=1` am Server nach zwei Minuten etwas anklicken: Die App bleibt
-   angemeldet. Datei → Abmelden: Der Eintrag ist weg, der nächste Start fragt wieder.
+   angemeldet, ohne dass das Fenster neu lädt. Datei → Abmelden: Der Eintrag ist weg, der
+   nächste Start fragt wieder.
 4. **Zertifikat:** Einen Server mit selbstsigniertem Zertifikat eintragen. Die Karte meldet
    „Das Zertifikat des Servers ist nicht vertrauenswürdig“. Nach dem Import des Zertifikats
    (siehe oben) klappt die Verbindung, und das Fenster zeigt die Seite ohne Warnung.
