@@ -1184,6 +1184,9 @@ def servermodus(lokal, monkeypatch):
 
     gestartet['update_angeboten'] = angeboten
     monkeypatch.setattr(desktop, 'update_anbieten', update_anbieten)
+    # Das Erneuern im Hintergrund schliefe 30 Minuten; seine Schleife prüft
+    # tests/test_desktop_angemeldet.py für sich.
+    monkeypatch.setattr(desktop, 'auffrischen_lassen', lambda *_: None)
     return fenster, gestartet
 
 
