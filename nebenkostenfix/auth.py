@@ -978,10 +978,12 @@ def init_auth(app):
         if current_user() is None:
             return _deny()
         # Abmeldung nach Leerlauf (F-57). Aeltere Sitzungen ohne Zeitstempel
-        # bekommen jetzt einen und laufen ab da.
+        # bekommen jetzt einen und laufen ab da. Eine Geraete-Sitzung bleibt
+        # offen, solange die App das Geraet erneuert (Review zu #57).
         jetzt = int(time.time())
         zuletzt = session.get(SESSION_AKTIV_KEY)
-        if zuletzt is not None and jetzt - int(zuletzt) > _leerlauf_s():
+        if (zuletzt is not None and jetzt - int(zuletzt) > _leerlauf_s()
+                and not geraete.offen_halten()):
             session.clear()
             return _deny()
         if zuletzt is None or jetzt - int(zuletzt) >= 60:

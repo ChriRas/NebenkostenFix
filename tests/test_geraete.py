@@ -2,9 +2,9 @@
 
 Im Servermodus meldet sich die Desktop-App mit Name und Passwort an. Mit dem
 Häkchen „Angemeldet bleiben“ bekommt sie dazu ein Gerätetoken, das nur im
-Schlüsselbund des Rechners liegt. Damit holt sie sich beim Start und nach
-Ablauf der Leerlauf-Grenze still eine neue Sitzung. Die Regeln, die hier
-festgehalten werden:
+Schlüsselbund des Rechners liegt. Damit holt sie sich beim Start still eine
+neue Sitzung. Die Leerlauf-Grenze hält sie nicht an, solange die App das
+Gerät etwa einmal am Tag erneuert. Die Regeln, die hier festgehalten werden:
 
     - Das Häkchen gibt es nur in der App (User-Agent), Vorgabe aus. Ohne
       Häkchen und im Browser ändert sich nichts.
@@ -511,13 +511,61 @@ def test_eine_kopie_beendet_auch_die_offene_sitzung(auth_client, app_ctx, anon_c
     assert client.get('/api/properties').status_code == 401
 
 
-def test_die_leerlauf_grenze_gilt_auch_fuer_die_geraete_sitzung(auth_client, app_ctx):
-    """Der Maintainer in #52: die Leerlauf-Grenze bleibt, die App meldet sich
-    danach still neu an. Der Server braucht keine Ausnahme."""
+def _lange_still(client):
+    """Die letzte Anfrage liegt weit hinter der Leerlauf-Grenze."""
     from nebenkostenfix.auth import SESSION_AKTIV_KEY
-    client, _ = _geraete_sitzung(app_ctx, _neues_geraet(app_ctx))
     with client.session_transaction() as sitzung:
         sitzung[SESSION_AKTIV_KEY] = 1000
+
+
+def _zuletzt_erneuert_vor(dauer):
+    for geraet in Geraet.query.all():
+        geraet.zuletzt_benutzt_am = zeit.jetzt_utc() - dauer
+    db.session.commit()
+
+
+def test_die_geraete_sitzung_bleibt_ueber_die_leerlauf_grenze_offen(auth_client, app_ctx):
+    """Review zu #57 (03.11.): Mit Häkchen kostet die Leerlauf-Grenze keinen
+    Schutz, die App meldet sich ohnehin still wieder an. Ohne Ablauf blitzt das
+    Fenster nach einer Pause nicht mehr."""
+    client, _ = _geraete_sitzung(app_ctx, _neues_geraet(app_ctx))
+    _lange_still(client)
+    assert client.get('/api/properties').status_code == 200
+
+
+def test_ohne_erneuerung_seit_einem_tag_gilt_die_leerlauf_grenze_wieder(auth_client, app_ctx):
+    """Offen nur, solange die App das Gerät erneuert (etwa einmal am Tag): Sonst
+    rotierte das Token nicht, und „Zuletzt benutzt“ bliebe stehen. Eine App, die
+    das nicht tut, meldet sich nach der Grenze still neu an und erneuert dabei."""
+    client, _ = _geraete_sitzung(app_ctx, _neues_geraet(app_ctx))
+    _zuletzt_erneuert_vor(geraete.OFFEN_SEIT_ERNEUERUNG + timedelta(minutes=1))
+    _lange_still(client)
+    assert client.get('/api/properties').status_code == 401
+
+
+def test_kurz_vor_einem_tag_bleibt_sie_offen(auth_client, app_ctx):
+    client, _ = _geraete_sitzung(app_ctx, _neues_geraet(app_ctx))
+    _zuletzt_erneuert_vor(geraete.OFFEN_SEIT_ERNEUERUNG - timedelta(minutes=1))
+    _lange_still(client)
+    assert client.get('/api/properties').status_code == 200
+    assert geraete.OFFEN_SEIT_ERNEUERUNG == timedelta(hours=24)
+
+
+def test_die_offene_geraete_sitzung_endet_mit_dem_abmelden_in_der_liste(auth_client, app_ctx):
+    """Offen heißt nicht unabhängig vom Gerät: Abmelden in der Liste beendet
+    die Sitzung sofort, auch ohne Leerlauf."""
+    client, _ = _geraete_sitzung(app_ctx, _neues_geraet(app_ctx))
+    _lange_still(client)
+    geraet_id = Geraet.query.one().id
+    assert auth_client.delete(f'/api/geraete/{geraet_id}').status_code == 200
+    assert client.get('/api/properties').status_code == 401
+
+
+def test_ohne_haekchen_bleibt_die_leerlauf_grenze(auth_client, app_ctx):
+    """In der App ohne Häkchen und im Browser wie bisher."""
+    client = app_ctx.app.test_client()
+    _anmelden(client, haken=False)
+    _lange_still(client)
     assert client.get('/api/properties').status_code == 401
 
 
