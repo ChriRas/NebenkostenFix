@@ -52,7 +52,7 @@ def test_ohne_aenderung_ist_die_vorschau_unveraendert(auth_client, app_ctx):
     assert vorschau['summe'] == {'alt': '1200.00', 'neu': '1200.00'}
 
 
-def test_ergebnis_aus_022_ohne_prozentfelder_bleibt_unveraendert(auth_client, app_ctx):
+def test_altbestand_ohne_prozentfelder_bleibt_unveraendert(auth_client, app_ctx):
     """Fehlende Prozentfelder im Altbestand rechtfertigen keine neue Version."""
     from copy import deepcopy
 
