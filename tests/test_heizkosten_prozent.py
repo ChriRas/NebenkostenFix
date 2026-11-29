@@ -119,7 +119,7 @@ def test_ignorierte_anlagenrechnung_hat_keinen_prozentrest(nummer, bestaetigt):
     ergebnis = rechne(welt)
 
     assert ergebnis['total_amount'] == Decimal('0.00')
-    assert ergebnis['landlord_share']['prozent_amount'] == Decimal('0.00')
+    assert ergebnis['landlord_share'].get('prozent_amount', 0) == Decimal('0.00')
     assert ergebnis['landlord_share']['positions'] == []
     assert len(ergebnis['line_items']) == 1
     assert ergebnis['line_items'][0]['billing_type'] == 'ignoriert'

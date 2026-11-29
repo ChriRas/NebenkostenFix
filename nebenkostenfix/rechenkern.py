@@ -3816,7 +3816,10 @@ def rechne(vorgang: Vorgang) -> dict:
                 'prorated_amount': runde(prorated_invoice_amount),
                 'billing_type': billing_type,
                 'description': description,
-                'percentage': vorgang.prozentanteile.get(cat.id) if billing_type == 'prozent' else None,
+                # Ohne Prozentumlage bleibt das Ergebnis mit gespeicherten
+                # Abrechnungen vor Einführung der Prozentfelder vergleichbar.
+                **({'percentage': vorgang.prozentanteile.get(cat.id)}
+                   if billing_type == 'prozent' else {}),
                 'tenant_cost': runde(tenant_cost),
                 'overlap_days': overlap_days,
                 'invoice_days': invoice_days,
@@ -3947,7 +3950,8 @@ def rechne(vorgang: Vorgang) -> dict:
             'positions': vermieter_positionen,
             'leerstand_amount': summe(p['leerstand_amount'] for p in vermieter_positionen),
             'eigennutzung_amount': summe(p['eigennutzung_amount'] for p in vermieter_positionen),
-            'prozent_amount': summe(p.get('prozent_amount', NULL) for p in vermieter_positionen),
+            **({'prozent_amount': summe(p.get('prozent_amount', NULL) for p in vermieter_positionen)}
+               if any('prozent_amount' in p for p in vermieter_positionen) else {}),
             'total_amount': summe(p['amount'] for p in vermieter_positionen),
         },
         # Der Ausweis des § 7 CO2KostAufG (NK-053): Emission, Einstufung,

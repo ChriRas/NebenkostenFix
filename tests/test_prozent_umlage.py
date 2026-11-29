@@ -176,7 +176,7 @@ def test_vergangene_prozentumlage_blockiert_spaetere_flaechenumlage_nicht():
     welt = replace(welt, beginn=date(2025, 7, 1), profile={MUELL.id: 'qm'},
                    mieter_der_immobilie=mieter,
                    profile_der_immobilie={1: {MUELL.id: 'qm'}, 2: {MUELL.id: 'prozent'}})
-    assert rechne(welt)['landlord_share']['prozent_amount'] == 0
+    assert rechne(welt)['landlord_share'].get('prozent_amount', 0) == 0
 
 
 def test_vermieterrest_steht_im_pdf(monkeypatch):
