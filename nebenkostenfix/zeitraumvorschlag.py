@@ -18,6 +18,16 @@ Die Regeln, in dieser Reihenfolge:
    Vorschlag.
 4. **Rechnungen** -- fehlt für eine Kostenart ab einem Tag die Rechnung,
    endet der Vorschlag am Tag davor.
+   **Anfang** -- eine Lücke vor dem ersten Rechnungstag einer Kostenart
+   sperrt den Vorschlag, sobald die Kostenart im Abrechnungsjahr davor
+   eine Rechnung hatte, auch eine kürzere. Nur ohne jede Rechnung im Jahr
+   davor sagt der Vorschlag stattdessen die Teilabdeckung dazu:
+   Eine Rechnung je Kalenderjahr in einem Haus, das ab 01.04. abrechnet,
+   beginnt mitten im Abrechnungsjahr (etwa die Schornsteinreinigung), und
+   sperrte vorher jeden Vorschlag. Eine Lücke nach dem letzten
+   Rechnungstag kürzt dagegen weiter: Ohne Vorjahr im Bestand sieht eine
+   noch fehlende Rechnung des neuen Jahres genauso aus, und vor ihr soll
+   der Vorschlag gerade schützen.
 5. **Vorjahr** -- hatte eine Kostenart im Jahr vor dem Beginn eine
    Rechnung, im Zeitraum aber keine, sagt der Vorschlag es dazu. Er endet
    deshalb nicht früher: Ob die Rechnung noch kommt, weiß nur der Vermieter
@@ -29,9 +39,10 @@ Die Regeln, in dieser Reihenfolge:
    den ganzen Zeitraum ab“ heißt es nur, wenn sie vollständig belegt ist.
    Vorher zählte eine Kostenart ganz ohne Rechnung nicht als fehlend, denn
    ``abdeckungsluecken`` meldet nur Kostenarten mit Rechnung.
-6. **Keine Rechnung** -- liegt für den Zeitraum gar keine Rechnung vor, gibt
-   es keinen Vorschlag (F-126: eine leere Menge hat keine Lücke, und der
-   Vorschlag sagte „decken den ganzen Zeitraum ab“).
+6. **Keine Rechnung** -- liegt für den Zeitraum keine Rechnung für das ganze
+   Haus oder diese Wohnung vor, gibt es keinen Vorschlag (F-126: eine leere
+   Menge hat keine Lücke, und der Vorschlag sagte „decken den ganzen Zeitraum
+   ab“). Rechnungen nur für andere Wohnungen zählen nicht, der Grund sagt das.
 7. **Heizungsstand** -- hat ein Wärmezähler der Wohnung oder des Hauses
    keinen Stand innerhalb einer Woche um das Ende, nennt der Vorschlag die
    nächste Ablesung. Abrechnen geht trotzdem; die App schätzt dann nach
@@ -42,6 +53,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import date, timedelta
 
 from nebenkostenfix.abrechnungsdaten import lade_vorgang
@@ -185,10 +197,60 @@ def im_profil_umgelegt(property_id: int, beginn: date, ende: date) -> list:
             .distinct().all())
 
 
+def _und(teile: list) -> str:
+    """A, B und C."""
+    return teile[0] if len(teile) == 1 else f'{", ".join(teile[:-1])} und {teile[-1]}'
+
+
 def _aufzaehlung(namen: list) -> str:
     """„A“, „B“ und „C“."""
-    gesetzt = [f'„{n}“' for n in namen]
-    return gesetzt[0] if len(gesetzt) == 1 else f'{", ".join(gesetzt[:-1])} und {gesetzt[-1]}'
+    return _und([f'„{n}“' for n in namen])
+
+
+def _davor_mit_rechnung(vorgang, monat: int, tag: int) -> set:
+    """Die Kostenarten mit einer Rechnung im Abrechnungsjahr vor dem Zeitraum.
+
+    Das Abrechnungsjahr davor ist das des Hauses vor dem, in dem der Zeitraum
+    beginnt. Es zählt jede Rechnung für das ganze Haus oder diese Wohnung, die
+    mindestens einen Tag jenes Jahres trifft, auch eine mit Lücke: Hatte die
+    Kostenart dort eine Rechnung, fehlt die des Zeitraums wirklich.
+    """
+    from nebenkostenfix.models import CostInvoice, db
+
+    # Der erste Tag des Abrechnungsjahres, in dem der Zeitraum beginnt.
+    jahr = date((_jahresende(vorgang.beginn, monat, tag) + EIN_TAG).year - 1, monat, tag)
+    davor_beginn, davor_ende = date(jahr.year - 1, monat, tag), jahr - EIN_TAG
+    return {r.category.name for r in CostInvoice.query.filter(
+        CostInvoice.property_id == vorgang.immobilie_id,
+        CostInvoice.start_date <= davor_ende,
+        CostInvoice.end_date >= davor_beginn,
+        db.or_(CostInvoice.apartment_id.is_(None),
+               CostInvoice.apartment_id == vorgang.wohnung.id)).all()}
+
+
+def _geduldet_hinweis(eintraege: list, ohne: list) -> str:
+    """Ein Grund für alle Kostenarten, deren Lücke am Anfang nicht zählt.
+
+    ``eintraege`` sind die im vorgeschlagenen Zeitraum nur teilweise belegten;
+    jede andere Lücke dieser Kostenarten kürzt den Vorschlag, dort bleibt also
+    genau die am Anfang. ``ohne`` sind die Namen derer, deren erste Rechnung
+    erst nach dem gekürzten Ende beginnt.
+    """
+    saetze = []
+    teile = [f'„{e["kategorie"]}“ ({e["tage"]} von {e["von_tagen"]} Tagen, es fehlt '
+             f'{_d(e["luecken"][0][0])}–{_d(e["luecken"][0][1])})' for e in eintraege]
+    if teile:
+        saetze.append(f'Nur teilweise belegt {"ist" if len(teile) == 1 else "sind"} '
+                      f'{_und(teile)}.')
+    if ohne:
+        saetze.append(f'{_aufzaehlung(ohne)} {"hat" if len(ohne) == 1 else "haben"} im '
+                      'vorgeschlagenen Zeitraum keine Rechnung.')
+    if len(teile) + len(ohne) == 1:
+        davor = 'Im Abrechnungsjahr davor hatte die Kostenart keine Rechnung'
+    else:
+        davor = 'Im Abrechnungsjahr davor hatten diese Kostenarten keine Rechnung'
+    return (f'{" ".join(saetze)} {davor}, deshalb gilt das nicht als fehlende Rechnung. '
+            'Kommt für diese Tage doch noch eine, warten Sie mit der Abrechnung.')
 
 
 def _soll_hinweis(namen: list, eigenes: dict) -> str:
@@ -265,8 +327,16 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
 
     rechnungen = [r for r in vorgang.rechnungen if zaehlt(r.kategorie)
                   and (not r.wohnung_id or r.wohnung_id == vorgang.wohnung.id)]
-    fehlt_ab = {e['kategorie']: e['luecken'][0][0]
-                for e in abdeckungsluecken(vorgang, rechnungen)}
+    luecken = abdeckungsluecken(vorgang, rechnungen)
+    # Regel 4, Anfang: Eine Lücke ab dem ersten Tag zählt nur, wenn die
+    # Kostenart im Abrechnungsjahr davor irgendeine Rechnung hatte.
+    am_anfang = {e['kategorie'] for e in luecken if e['luecken'][0][0] <= beginn}
+    geduldet = am_anfang - _davor_mit_rechnung(vorgang, monat, tag) if am_anfang else set()
+    fehlt_ab = {}
+    for e in luecken:
+        zaehlende = e['luecken'][1:] if e['kategorie'] in geduldet else e['luecken']
+        if zaehlende:
+            fehlt_ab[e['kategorie']] = zaehlende[0][0]
     im_zeitraum = {r.kategorie.name for r in rechnungen}
     vorjahr = CostInvoice.query.filter(
         CostInvoice.property_id == vorgang.immobilie_id,
@@ -282,9 +352,11 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
     profil_ohne_rechnung = sorted(set(soll) - im_zeitraum - set(ohne_rechnung))
 
     if not rechnungen:
-        return _ohne(gruende + [f'Für {_d(beginn)}–{_d(ziel)} ist noch keine Rechnung erfasst. '
-                                'Erfassen Sie die Rechnungen, dann schlägt die App den '
-                                'Zeitraum vor.'])
+        # Rechnungen nur für andere Wohnungen zählen nicht; „keine Rechnung
+        # erfasst“ allein stimmte dann nicht, die Rechnungsliste zeigt sie.
+        return _ohne(gruende + [f'Für {_d(beginn)}–{_d(ziel)} ist noch keine Rechnung für '
+                                'das ganze Haus oder diese Wohnung erfasst. Erfassen Sie '
+                                'die Rechnungen, dann schlägt die App den Zeitraum vor.'])
     if fehlt_ab:
         erster = min(fehlt_ab.values())
         namen = ', '.join(f'„{n}“' for n in sorted(fehlt_ab) if fehlt_ab[n] == erster)
@@ -296,15 +368,36 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
                        f'Deshalb endet der Vorschlag am {_d(ende)}.')
     else:
         ende = ziel
-        # F-126: neben dem Vorjahreshinweis wäre „decken ab“ ein Widerspruch,
-        # ebenso neben einer Kostenart aus dem Profil ohne jede Rechnung.
-        gruende.append('Die vorhandenen Rechnungen decken den ganzen Zeitraum ab.'
-                       if not (ohne_rechnung or profil_ohne_rechnung)
-                       else 'Jede Kostenart mit Rechnung ist für den ganzen Zeitraum belegt.')
+    # Die geduldeten Kostenarten, gemessen am vorgeschlagenen Zeitraum: Endet
+    # er früher, zählen auch nur dessen Tage. Beginnt die erste Rechnung erst
+    # nach dem gekürzten Ende, meldet abdeckungsluecken die Kostenart nicht
+    # mehr; genannt wird sie trotzdem.
+    teilweise = [e for e in abdeckungsluecken(replace(vorgang, ende=ende), rechnungen)
+                 if e['kategorie'] in geduldet] if geduldet else []
+    geduldet_ohne = sorted(geduldet - {e['kategorie'] for e in teilweise})
+    if teilweise or geduldet_ohne:
+        gruende.append(_geduldet_hinweis(teilweise, geduldet_ohne))
+    if not fehlt_ab:
+        if teilweise:
+            if im_zeitraum - {e['kategorie'] for e in teilweise}:
+                gruende.append('Die übrigen Kostenarten mit Rechnung sind für den ganzen '
+                               'Zeitraum belegt.')
+        else:
+            # F-126: neben dem Vorjahreshinweis wäre „decken ab“ ein Widerspruch,
+            # ebenso neben einer Kostenart aus dem Profil ohne jede Rechnung.
+            gruende.append('Die vorhandenen Rechnungen decken den ganzen Zeitraum ab.'
+                           if not (ohne_rechnung or profil_ohne_rechnung)
+                           else 'Jede Kostenart mit Rechnung ist für den ganzen Zeitraum '
+                                'belegt.')
     if ohne_rechnung:
-        gruende.append(f'Für {_aufzaehlung(ohne_rechnung)} gab es im Jahr '
-                       'davor eine Rechnung, für diesen Zeitraum noch nicht. Kommt sie noch, '
-                       'warten Sie mit der Abrechnung; sonst fehlen diese Kosten.')
+        if len(ohne_rechnung) == 1:
+            vorjahr_satz = ('gab es im Jahr davor eine Rechnung, für diesen Zeitraum noch '
+                            'nicht. Kommt sie noch')
+        else:
+            vorjahr_satz = ('gab es im Jahr davor Rechnungen, für diesen Zeitraum noch '
+                            'nicht. Kommen sie noch')
+        gruende.append(f'Für {_aufzaehlung(ohne_rechnung)} {vorjahr_satz}, warten Sie mit der '
+                       'Abrechnung; sonst fehlen diese Kosten.')
     if profil_ohne_rechnung:
         gruende.append(_soll_hinweis(profil_ohne_rechnung, soll))
 

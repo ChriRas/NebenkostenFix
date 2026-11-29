@@ -23,6 +23,19 @@ from tests import billing_factories as f
 HEUTE = date(2026, 9, 30)
 APRIL = '04-01'
 
+#: Was nach den Namen steht: Eine Rechnung für eine andere Wohnung belegt nichts.
+OHNE_RECHNUNG = ('ist im Zeitraum noch keine Rechnung für das ganze Haus oder diese Wohnung '
+                 'erfasst.')
+#: Ohne jede Rechnung für das ganze Haus oder diese Wohnung gibt es keinen Vorschlag.
+KEINE_RECHNUNG = ('ist noch keine Rechnung für das ganze Haus oder diese Wohnung erfasst. '
+                  'Erfassen Sie die Rechnungen, dann schlägt die App den Zeitraum vor.')
+#: Was nach den Namen steht, wenn im Jahr davor eine Kostenart eine Rechnung hatte ...
+VORJAHR_EINZAHL = ('gab es im Jahr davor eine Rechnung, für diesen Zeitraum noch nicht. '
+                   'Kommt sie noch, warten Sie mit der Abrechnung; sonst fehlen diese Kosten.')
+#: ... und wenn es mehrere waren.
+VORJAHR_MEHRZAHL = ('gab es im Jahr davor Rechnungen, für diesen Zeitraum noch nicht. '
+                    'Kommen sie noch, warten Sie mit der Abrechnung; sonst fehlen diese Kosten.')
+
 
 def _mieter(prop, name, move_in, move_out=None, wohnung='EG'):
     return f.tenant(f.apt(prop, wohnung, 60.0), name, move_in=move_in, move_out=move_out)
@@ -146,9 +159,24 @@ def test_ohne_rechnung_kein_vorschlag(app_ctx):
     v = vorschlag(mieter.id, HEUTE)
 
     assert v['beginn'] is None
-    assert v['gruende'][-1] == ('Für 01.01.2025–31.12.2025 ist noch keine Rechnung erfasst. '
-                                'Erfassen Sie die Rechnungen, dann schlägt die App den '
-                                'Zeitraum vor.')
+    assert v['gruende'][-1] == f'Für 01.01.2025–31.12.2025 {KEINE_RECHNUNG}'
+
+
+def test_nur_rechnungen_anderer_wohnungen_kein_vorschlag(app_ctx):
+    """Im Zeitraum gibt es nur eine Rechnung für die Wohnung OG. Für den Mieter im EG
+    zählt sie nicht; vorher hieß es trotzdem „noch keine Rechnung erfasst“, obwohl
+    die Rechnungsliste eine zeigt."""
+    prop = f.house('Leerhaus')
+    mieter = _mieter(prop, 'Mieter 33', date(2025, 1, 1))
+    muell = f.category('Müllabfuhr')
+    f.profile(mieter, muell, 'qm')
+    f.invoice(prop, muell, 240.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              apartment=f.apt(prop, 'OG', 50.0), invoice_number='M-OG')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert (v['beginn'], v['ende']) == (None, None)
+    assert v['gruende'][-1] == f'Für 01.01.2025–31.12.2025 {KEINE_RECHNUNG}'
 
 
 def test_vorjahreshinweis_ohne_widerspruch(app_ctx):
@@ -166,11 +194,15 @@ def test_vorjahreshinweis_ohne_widerspruch(app_ctx):
 
     assert 'Die vorhandenen Rechnungen decken den ganzen Zeitraum ab.' not in gruende
     assert gruende[2] == 'Jede Kostenart mit Rechnung ist für den ganzen Zeitraum belegt.'
-    assert gruende[3].startswith('Für „Sonstige Betriebskosten“ gab es im Jahr davor')
+    # Eine Kostenart: Einzahl („eine Rechnung“, „Kommt sie noch“).
+    assert gruende[3] == f'Für „Sonstige Betriebskosten“ {VORJAHR_EINZAHL}'
 
 
 def test_vorjahreshinweis_zaehlt_mit_und_auf(app_ctx):
-    """Zwei Kostenarten mit Vorjahresrechnung: „A“ und „B“, nicht „A“, „B“."""
+    """Zwei Kostenarten mit Vorjahresrechnung: „A“ und „B“, nicht „A“, „B“.
+
+    Dann steht der Hinweis in der Mehrzahl; vorher hieß es auch bei zweien
+    „eine Rechnung … Kommt sie noch“."""
     prop = f.house('Vorjahrhaus')
     mieter = _mieter(prop, 'Mieter 32', date(2020, 1, 1))
     mieter.last_billed_until = date(2024, 12, 31)
@@ -183,9 +215,7 @@ def test_vorjahreshinweis_zaehlt_mit_und_auf(app_ctx):
 
     gruende = vorschlag(mieter.id, HEUTE)['gruende']
 
-    assert gruende[3] == ('Für „Gartenpflege“ und „Sonstige Betriebskosten“ gab es im Jahr '
-                          'davor eine Rechnung, für diesen Zeitraum noch nicht. Kommt sie noch, '
-                          'warten Sie mit der Abrechnung; sonst fehlen diese Kosten.')
+    assert gruende[3] == f'Für „Gartenpflege“ und „Sonstige Betriebskosten“ {VORJAHR_MEHRZAHL}'
 
 
 # --- H12: eine alte Rechnung bleibt draußen ---------------------------------------------
@@ -211,9 +241,6 @@ def test_alte_rechnung_ist_kein_vorjahr(app_ctx):
 
 # --- Soll-Liste: eine Kostenart ganz ohne Rechnung ist nicht „belegt“ ------------------
 
-#: Was nach den Namen steht: Eine Rechnung für eine andere Wohnung belegt nichts.
-OHNE_RECHNUNG = ('ist im Zeitraum noch keine Rechnung für das ganze Haus oder diese Wohnung '
-                 'erfasst.')
 #: Woher der Anteil kommt, wenn das eigene Kostenprofil die Kostenarten umlegt.
 EIGENES_PROFIL = 'Laut seinem Kostenprofil zahlt der Mieter daran einen Anteil.'
 #: Dasselbe, wenn nur das Kostenprofil eines anderen Mieters im Haus sie umlegt.
@@ -450,8 +477,7 @@ def test_vorjahr_und_profil_nennen_die_kostenart_einmal(app_ctx):
     gruende = vorschlag(mieter.id, HEUTE)['gruende']
 
     assert [g for g in gruende if versicherung.name in g] == [
-        f'Für „{versicherung.name}“ gab es im Jahr davor eine Rechnung, für diesen Zeitraum '
-        'noch nicht. Kommt sie noch, warten Sie mit der Abrechnung; sonst fehlen diese Kosten.']
+        f'Für „{versicherung.name}“ {VORJAHR_EINZAHL}']
 
 
 # --- Das Feld am Haus ----------------------------------------------------------------
