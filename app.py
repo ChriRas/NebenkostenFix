@@ -3547,14 +3547,49 @@ def finalize_bill():
         elif not is_detailed and existing_report.document_path:
             return jsonify({'error': 'Die einfache PDF für diesen Zeitraum existiert bereits.'}), 400
         # Otherwise, the OTHER type exists → we can add the missing one
-        
+
+    # Die zweite Fassung rechnet mit derselben Kostenarten-Auswahl wie der
+    # Bericht. Der Knopf zum Nachreichen in der Historie (generateMissingPdf)
+    # schickt keine category_ids; ohne diese Übernahme rechnete die Route alle
+    # Kostenarten des Zeitraums, lehnte jede Teilauswahl unten mit 409 ab und
+    # die Korrektur, auf die die Meldung verweist, fände nichts zu ändern.
+    # Maßgeblich ist die Auswahl im Schnappschuss der gültigen Version, wie
+    # bei der Korrektur (_auswahl). Der Altbestand ohne Version und Anfragen
+    # mit eigener Auswahl bleiben, wie sie waren.
+    if existing_report is not None and not category_ids:
+        gueltige = existing_report.aktuelle_version
+        if gueltige is not None:
+            category_ids = (gueltige.eingangsdaten or {}).get(
+                'kategorien_filter') or None
+
     # Calculate
     engine = BillingEngine(tenant_id, start_date, end_date, category_ids)
     try:
         bill_data = engine.calculate_bill()
     except BillingDataError as e:
         return jsonify({'error': str(e)}), 400
-    
+
+    # Die zweite Fassung ist dieselbe Abrechnung, kein neuer Lauf (R-DOC-02):
+    # sie darf nur entstehen, wenn sie dieselben Zahlen trägt wie die gültige
+    # Version. Hat sich seither etwas geändert (etwa ein berichtigter
+    # Zählerstand), stünden auf zwei Blättern derselben Version verschiedene
+    # Summen. Dann geht es nur über die Korrektur, die eine neue Version
+    # anlegt und die vorhandene Fassung neu setzt; danach rechnet die zweite
+    # Fassung gleich. Geprüft wird vor jedem PDF und vor jeder Datei.
+    # Wortlaut und Katalognamen zählen nicht (gleich_gerechnet). Der
+    # Altbestand ohne Version hat nichts Festgehaltenes zum Vergleich und
+    # läuft weiter wie bisher.
+    if existing_report is not None:
+        gueltige = existing_report.aktuelle_version
+        if gueltige is not None and not gleich_gerechnet(
+                gueltige.ergebnis, json_sicher(bill_data)):
+            return jsonify({'error':
+                'Die Zahlen dieser Abrechnung haben sich seit der '
+                'Finalisierung geändert. Die zweite Fassung würde andere '
+                f'Beträge tragen als Version {gueltige.nummer}. Bitte legen '
+                'Sie zuerst eine Korrektur an; danach können Sie die zweite '
+                'Fassung mit den neuen Zahlen erstellen.'}), 409
+
     # Generate PDF (NK-057: ein Generator, der Umfang steht auf dem Schalter)
     mieter = Tenant.query.get(tenant_id)
     pdf_gen = PDFGenerator(

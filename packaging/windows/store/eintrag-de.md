@@ -25,13 +25,12 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.22.1: Fehlerbehebungen beim Tabellenimport, beim Zeitraumvorschlag und bei der Datensicherung. Die Rechenregeln sind unverändert.
+Version 0.22.2: Fehlerbehebungen bei der nachgereichten zweiten PDF-Fassung und beim Zeitraumvorschlag. Die Rechenregeln sind unverändert.
 
-- Behoben: Der Tabellenimport liest „1,234.56“ als 1.234,56 € statt still als 1,23 € und weist Zahlen ab, die sich nicht eindeutig lesen lassen.
-- Behoben: Der Zeitraumvorschlag nennt Kostenarten aus dem Kostenprofil, für die im Zeitraum noch keine Rechnung erfasst ist.
-- Behoben: Eine fremde oder beschädigte Datei im Sicherungsordner legt die Liste der Sicherungen und die Erinnerung nicht mehr lahm.
-- Behoben: Ein Sicherungsordner mit „;“ im Namen bleibt in der Desktop-App freigegeben.
-- Behoben: Eine IBAN mit Ziffern aus einer anderen Schrift wird abgewiesen statt in den GiroCode übernommen.
+- Behoben: Eine nachgereichte zweite PDF-Fassung entsteht nur mit denselben Beträgen wie die festgesetzte Abrechnung; sonst bittet die App zuerst um eine Korrektur.
+- Behoben: Die zweite PDF-Fassung rechnet mit derselben Auswahl an Kostenarten wie die Abrechnung.
+- Behoben: Der Zeitraumvorschlag bleibt nicht mehr aus, wenn eine Rechnung mitten im Abrechnungsjahr beginnt und die Kostenart im Jahr davor keine Rechnung hatte.
+- Behoben: Die Hinweise des Zeitraumvorschlags stimmen, wenn nur Rechnungen für andere Wohnungen vorliegen oder mehrere Kostenarten fehlen.
 
 ## Produktmerkmale
 
