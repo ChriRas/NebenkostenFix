@@ -417,9 +417,11 @@ Probelauf mit Fehlern je Zeile. Übernommen wird nur, wenn keine Zeile einen Feh
 
 ## Mit einem KI-Assistenten (optional)
 
-Einen Zugriff für Programme ohne Browser legen Sie unter Einstellungen → Konto an, als
-Zugriffsschlüssel (englisch API-Key). Das ist nur nötig, wenn Sie einen KI-Assistenten an Ihre
-Daten lassen möchten. Ohne Schlüssel bleibt alles beim Alten.
+Einen Zugriff für Programme ohne Browser legen Sie unter Einstellungen → Konto →
+Zugriffsschlüssel an (englisch API-Key). Das geht nur mit eingeschalteter Anmeldung. Wer die
+Anmeldung ausschaltet, löscht damit auch alle Zugriffsschlüssel. Nötig ist ein Schlüssel nur,
+wenn Sie einen KI-Assistenten an Ihre Daten lassen möchten. Ohne Schlüssel bleibt alles beim
+Alten.
 
 > **Achtung:** Ein Programm mit Zugriffsschlüssel sieht alles, was Sie hier sehen: Mieter,
 > Beträge, Zählerstände. Verbinden Sie einen KI-Assistenten, gehen diese Daten an dessen
