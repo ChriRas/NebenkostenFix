@@ -52,6 +52,27 @@ def test_ohne_aenderung_ist_die_vorschau_unveraendert(auth_client, app_ctx):
     assert vorschau['summe'] == {'alt': '1200.00', 'neu': '1200.00'}
 
 
+def test_altbestand_ohne_prozentfelder_bleibt_unveraendert(auth_client, app_ctx):
+    """Fehlende Prozentfelder im Altbestand rechtfertigen keine neue Version."""
+    from copy import deepcopy
+
+    mieter_id, _, _ = _welt(app_ctx)
+    bericht_id = _finalisiere(auth_client, mieter_id).id
+    version = _bericht(bericht_id).aktuelle_version
+    ergebnis = deepcopy(version.ergebnis)
+    for zeile in ergebnis['line_items']:
+        zeile.pop('percentage', None)
+    ergebnis['landlord_share'].pop('prozent_amount', None)
+    version.ergebnis = ergebnis
+    db.session.commit()
+
+    assert _vorschau(auth_client, bericht_id)['unveraendert'] is True
+    antwort = auth_client.post(f'/api/billing/reports/{bericht_id}/korrektur')
+    assert antwort.status_code == 400, antwort.get_data(as_text=True)
+    assert BillingReportVersion.query.filter_by(report_id=bericht_id).count() == 1
+    assert _bericht(bericht_id).aktuelle_version.ergebnis == ergebnis
+
+
 def test_altbestand_ohne_version_hat_kein_alt(auth_client, app_ctx):
     from datetime import date
     from nebenkostenfix.frist import frist_ende

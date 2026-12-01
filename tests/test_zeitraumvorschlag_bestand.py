@@ -29,6 +29,9 @@ OHNE_RECHNUNG = ('ist im Zeitraum noch keine Rechnung für das ganze Haus oder d
 #: Ohne jede Rechnung für das ganze Haus oder diese Wohnung gibt es keinen Vorschlag.
 KEINE_RECHNUNG = ('ist noch keine Rechnung für das ganze Haus oder diese Wohnung erfasst. '
                   'Erfassen Sie die Rechnungen, dann schlägt die App den Zeitraum vor.')
+#: Der Schluss, wenn nur Rechnungen erfasst sind, die diesem Mieter nicht berechnet werden.
+NUR_IGNORIERT_SCHLUSS = ('Erfassen Sie die übrigen Rechnungen, dann schlägt die App den '
+                         'Zeitraum vor.')
 #: Was nach den Namen steht, wenn im Jahr davor eine Kostenart eine Rechnung hatte ...
 VORJAHR_EINZAHL = ('gab es im Jahr davor eine Rechnung, für diesen Zeitraum noch nicht. '
                    'Kommt sie noch, warten Sie mit der Abrechnung; sonst fehlen diese Kosten.')
@@ -172,6 +175,127 @@ def test_nur_rechnungen_anderer_wohnungen_kein_vorschlag(app_ctx):
     f.profile(mieter, muell, 'qm')
     f.invoice(prop, muell, 240.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
               apartment=f.apt(prop, 'OG', 50.0), invoice_number='M-OG')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert (v['beginn'], v['ende']) == (None, None)
+    assert v['gruende'][-1] == f'Für 01.01.2025–31.12.2025 {KEINE_RECHNUNG}'
+
+
+def test_nur_ignorierte_hausrechnung_nennt_den_grund(app_ctx):
+    """Im Zeitraum gibt es nur eine Rechnung für das ganze Haus, ihre Kostenart steht
+    im Kostenprofil des Mieters auf „Wird diesem Mieter nicht berechnet“. Vorher hieß
+    es „noch keine Rechnung für das ganze Haus oder diese Wohnung erfasst“, obwohl
+    eine erfasst ist."""
+    prop = f.house('Gartenhaus')
+    mieter = _mieter(prop, 'Mieter 34', date(2025, 1, 1))
+    garten = f.category('Gartenpflege')
+    f.profile(mieter, garten, 'ignoriert')
+    f.invoice(prop, garten, 120.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              invoice_number='G-1')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert (v['beginn'], v['ende']) == (None, None)
+    assert v['gruende'][-1] == (
+        'Für 01.01.2025–31.12.2025 ist nur eine Rechnung für das ganze Haus oder diese '
+        'Wohnung erfasst, die diesem Mieter nicht berechnet wird: „Gartenpflege“ steht in '
+        'seinem Kostenprofil auf „Wird diesem Mieter nicht berechnet“. '
+        f'{NUR_IGNORIERT_SCHLUSS}')
+
+
+def test_nur_ignorierte_hausrechnungen_in_der_mehrzahl(app_ctx):
+    """Zwei Rechnungen zweier Kostenarten, beide für diesen Mieter auf „ignoriert“,
+    dazu eine zählende Rechnung nur für eine andere Wohnung: Mehrzahl, beide
+    Kostenarten mit „und“."""
+    prop = f.house('Gartenhaus')
+    mieter = _mieter(prop, 'Mieter 35', date(2025, 1, 1))
+    garten, sonst = f.category('Gartenpflege'), f.category('Sonstige Betriebskosten')
+    f.profile(mieter, garten, 'ignoriert')
+    f.profile(mieter, sonst, 'ignoriert')
+    f.invoice(prop, garten, 120.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              invoice_number='G-1')
+    f.invoice(prop, sonst, 80.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              invoice_number='S-1')
+    muell = f.category('Müllabfuhr')
+    f.profile(mieter, muell, 'qm')
+    f.invoice(prop, muell, 240.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              apartment=f.apt(prop, 'OG', 50.0), invoice_number='M-OG')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert (v['beginn'], v['ende']) == (None, None)
+    assert v['gruende'][-1] == (
+        'Für 01.01.2025–31.12.2025 sind nur Rechnungen für das ganze Haus oder diese '
+        'Wohnung erfasst, die diesem Mieter nicht berechnet werden: „Gartenpflege“ und '
+        '„Sonstige Betriebskosten“ stehen in seinem Kostenprofil auf „Wird diesem Mieter '
+        f'nicht berechnet“. {NUR_IGNORIERT_SCHLUSS}')
+
+
+def test_zwei_ignorierte_rechnungen_einer_kostenart(app_ctx):
+    """Zwei Rechnungen, aber nur eine Kostenart: „Rechnungen … werden“, die Kostenart
+    „steht“."""
+    prop = f.house('Gartenhaus')
+    mieter = _mieter(prop, 'Mieter 36', date(2025, 1, 1))
+    garten = f.category('Gartenpflege')
+    f.profile(mieter, garten, 'ignoriert')
+    f.invoice(prop, garten, 60.0, start=date(2025, 1, 1), end=date(2025, 6, 30),
+              invoice_number='G-1')
+    f.invoice(prop, garten, 60.0, start=date(2025, 7, 1), end=date(2025, 12, 31),
+              invoice_number='G-2')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert v['gruende'][-1] == (
+        'Für 01.01.2025–31.12.2025 sind nur Rechnungen für das ganze Haus oder diese '
+        'Wohnung erfasst, die diesem Mieter nicht berechnet werden: „Gartenpflege“ steht '
+        'in seinem Kostenprofil auf „Wird diesem Mieter nicht berechnet“. '
+        f'{NUR_IGNORIERT_SCHLUSS}')
+
+
+@pytest.mark.parametrize('ignoriert_fuer_wohnung, zaehlend_fuer_wohnung', [
+    (False, False), (True, True), (False, True), (True, False)],
+    ids=['beide-haus', 'beide-wohnung', 'ignoriert-haus', 'ignoriert-wohnung'])
+def test_ignorierte_und_zaehlende_rechnung_kein_ignoriert_hinweis(
+        app_ctx, ignoriert_fuer_wohnung, zaehlend_fuer_wohnung):
+    """Gegenprobe zum Hinweis „nur Rechnungen, die diesem Mieter nicht berechnet
+    werden“: Neben der ignorierten Rechnung liegt für dasselbe Haus bzw. dieselbe
+    Wohnung eine Rechnung, die der Mieter trägt. Dann stimmt „nur“ nicht; der
+    Vorschlag kommt wie sonst, und der Hinweis schweigt.
+
+    Das Kostenprofil hat eine Zeile je Kostenart. Für einen Mieter ist eine
+    Kostenart deshalb entweder ignoriert oder zählend, nie beides; die zählende
+    Rechnung hat darum eine andere Kostenart.
+    """
+    prop = f.house('Gartenhaus')
+    eg = f.apt(prop, 'EG', 60.0)
+    mieter = f.tenant(eg, 'Mieter 38', move_in=date(2025, 1, 1))
+    garten, muell = f.category('Gartenpflege'), f.category('Müllabfuhr')
+    f.profile(mieter, garten, 'ignoriert')
+    f.profile(mieter, muell, 'qm')
+    f.invoice(prop, garten, 120.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              apartment=eg if ignoriert_fuer_wohnung else None, invoice_number='G-1')
+    f.invoice(prop, muell, 240.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              apartment=eg if zaehlend_fuer_wohnung else None, invoice_number='M-1')
+
+    v = vorschlag(mieter.id, HEUTE)
+
+    assert (v['beginn'], v['ende']) == ('2025-01-01', '2025-12-31')
+    assert not any('nicht berechnet' in g for g in v['gruende'])
+    assert NUR_IGNORIERT_SCHLUSS not in ' '.join(v['gruende'])
+    assert v['gruende'][2] == 'Die vorhandenen Rechnungen decken den ganzen Zeitraum ab.'
+
+
+def test_ignorierte_rechnung_einer_anderen_wohnung_behaelt_den_alten_satz(app_ctx):
+    """Gegenprobe: Die ignorierte Rechnung gilt nur für die Wohnung OG. Für den Mieter
+    im EG ist dann wirklich keine Rechnung für das ganze Haus oder seine Wohnung
+    erfasst, der alte Satz bleibt."""
+    prop = f.house('Gartenhaus')
+    mieter = _mieter(prop, 'Mieter 37', date(2025, 1, 1))
+    garten = f.category('Gartenpflege')
+    f.profile(mieter, garten, 'ignoriert')
+    f.invoice(prop, garten, 120.0, start=date(2025, 1, 1), end=date(2025, 12, 31),
+              apartment=f.apt(prop, 'OG', 50.0), invoice_number='G-OG')
 
     v = vorschlag(mieter.id, HEUTE)
 

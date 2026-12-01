@@ -812,7 +812,7 @@ def _zeile_zahlungen(z, zu, felder, aufl, hinweise):
 def _zeile_zaehlerstaende(z, zu, felder, aufl, hinweise):
     from nebenkostenfix.heizung import ABLESUNG, ZWISCHENABLESUNG
     from nebenkostenfix.models import Meter, MeterReading, db
-    from nebenkostenfix.zaehlerkette import vor_dem_wechseltag
+    from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
     haus = aufl.haus(_pflicht_text(z, zu, felder['immobilie'], 100))
     nummer = _pflicht_text(z, zu, felder['zaehlernummer'], 100)
     zaehler = [m for m in Meter.query.filter_by(property_id=haus.id).all()
@@ -835,9 +835,9 @@ def _zeile_zaehlerstaende(z, zu, felder, aufl, hinweise):
         raise ZeilenFehler('Stand Niedertarif: der Zähler hat nur einen Tarif.')
     if stand_nt is None and zaehler[0].has_dual_tariff:
         raise ZeilenFehler('Stand Niedertarif: der Zähler hat zwei Tarife, der NT-Stand fehlt.')
-    vorher = vor_dem_wechseltag(zaehler[0], datum)
-    if vorher:
-        raise ZeilenFehler(f'Ablesedatum: {vorher}')
+    absage = ausserhalb_der_kette(zaehler[0], datum)
+    if absage:
+        raise ZeilenFehler(f'Ablesedatum: {absage}')
     if any(r.reading_date == datum for r in zaehler[0].readings):
         raise ZeilenFehler(f'Ablesedatum: für {datum:%d.%m.%Y} gibt es schon einen Stand.')
     zwischen = als_wahrheit(_wert(z, zu, 'zwischenablesung'), felder['zwischenablesung'].titel)

@@ -166,6 +166,7 @@ Stammdaten -- Immobilie, Wohnung, Mieter, Anbieter, Kostenart
   GET         /api/tenants/<int:id>/contract               -> get_tenant_contract
   GET         /api/tenants/<int:tenant_id>/export          -> export_tenant
   GET         /api/tenants/<int:tenant_id>/profiles        -> get_tenant_profiles
+  GET         /api/tenants/<int:tenant_id>/profiles/percentages -> get_tenant_percentage_totals
   POST        /api/tenants/<int:tenant_id>/profiles        -> save_tenant_profiles
   GET         /api/tenants/<int:tenant_id>/haushaltsgroessen -> get_haushaltsgroessen
   POST        /api/tenants/<int:tenant_id>/haushaltsgroessen -> save_haushaltsgroesse
@@ -343,7 +344,7 @@ from nebenkostenfix.kategorien import init_kategorien
 from flask_migrate import Migrate
 from contextlib import contextmanager
 from nebenkostenfix.validation import Eingabe, EingabeFehler, init_validation, kostenprofile
-from nebenkostenfix.zaehlerkette import vor_dem_wechseltag
+from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
 from nebenkostenfix.fehler import init_fehlerbehandlung, protokoll
 from datetime import datetime, timedelta, date
@@ -1435,6 +1436,23 @@ def update_delete_tenant(id):
     if eingabe.vorhanden('zustellanschrift'):
         tenant.zustellanschrift = _anschrift_aus(eingabe, 'zustellanschrift')
 
+    if any(eingabe.vorhanden(feld) for feld in ('apartment_id', 'move_in_date', 'move_out_date')):
+        from nebenkostenfix.prozentprofile import pruefe_summe
+
+        # Auch eine spätere Änderung der Mietzeit oder des Hauses darf die
+        # bereits gespeicherten Prozentsätze nicht über 100 % bringen.
+        with db.session.no_autoflush:
+            prozentprofile = {
+                p.category_id: {'billing_type': 'prozent', 'percentage': p.percentage}
+                for p in tenant.cost_profiles if p.billing_type == 'prozent'}
+            if prozentprofile:
+                try:
+                    pruefe_summe(tenant, prozentprofile,
+                                 {k.id: k.name for k in CostCategory.query.all()})
+                except EingabeFehler:
+                    db.session.rollback()
+                    raise
+
     vertrag = eingabe.datei('contract_file')
     alter_vertrag = neuer_vertrag = None
     if vertrag:
@@ -1812,6 +1830,7 @@ def get_categories():
             # nachvollziehbar sein, welche Position aus § 2 BetrKV gemeint ist
             # (R-DOC-01). Beides geht mit ueber die Grenze.
             'betrkv_nr': c.betrkv_nr,
+            'heizkostenv_hinweis': betrkv.ist_heizkosten(c.name, c.betrkv_nr),
             'betrkv_bezeichnung': betrkv.bezeichnung(c.betrkv_nr),
             # Phase 54: die Liste sagt dem Formular, was noch aenderbar ist,
             # und zeigt, wie viel an der Kostenart haengt.
@@ -2231,9 +2250,15 @@ _WECHSELFELD = {'value': 'endstand', 'value_nt': 'endstand_nt', 'reading_date': 
 def zaehlerwechsel(id):
     """Zaehlerwechsel (NK-258): Endstand des alten, Anfangsstand des neuen.
 
-    Der neue Zaehler uebernimmt Kostenart, Immobilie, Wohnung und Tarif des
-    alten und verweist auf ihn; der Rechenkern summiert beide Teile. Beide
-    Staende stehen am selben Tag.
+    Der neue Zaehler uebernimmt Kostenart, Immobilie, Wohnung, Tarif und
+    Einheit des alten und verweist auf ihn; der Rechenkern summiert beide
+    Teile. Beide Staende stehen am selben Tag.
+
+    Die Einheit kommt aus ``_einheit_am_zaehler(alt)``, nicht aus dem
+    Formular: die Kette rechnet in der Einheit des Nachfolgers, und ein
+    Warmwasser-Waermemengenzaehler in kWh (Phase 55) waere sonst nach dem
+    Tausch m3 -- der Nenner der Heizkostenverteilung waere gemischt. Wer
+    sie aendern will, tut das per PUT /api/meters/<id>.
     """
     alt = Meter.query.get_or_404(id)
     if Meter.query.filter_by(ersetzt_id=alt.id).first():
@@ -2265,6 +2290,7 @@ def zaehlerwechsel(id):
         is_official=alt.is_official, heizungsanlage_id=alt.heizungsanlage_id,
         ort=eingabe.text('ort', maxlaenge=100) if eingabe.vorhanden('ort') else alt.ort,
         geeicht_bis=eingabe.datum('geeicht_bis'), ersetzt_id=alt.id,
+        einheit=_einheit_am_zaehler(alt),
     )
     db.session.add(neu)
     db.session.flush()
@@ -2437,11 +2463,12 @@ def create_reading():
     # Zaehlwerke dazu. Vor dem Foto, damit nichts in der Ablage liegt.
     _nt_stand_pruefen(meter, value_nt)
     _beide_zaehlwerke_pruefen(meter, value_nt)
-    # Vor dem Wechseltag gehoert ein Stand an den alten Zaehler: hart, wie die
-    # Gegenrichtung im Wechseldialog, und bevor ein Foto in der Ablage liegt.
-    vorher = vor_dem_wechseltag(meter, reading_date)
-    if vorher:
-        raise EingabeFehler(vorher, 'reading_date')
+    # Vor dem Wechseltag gehoert ein Stand an den alten Zaehler, nach dem
+    # Ausbau an den neuen: hart, wie im Wechseldialog, und bevor ein Foto in
+    # der Ablage liegt.
+    absage = ausserhalb_der_kette(meter, reading_date)
+    if absage:
+        raise EingabeFehler(absage, 'reading_date')
     frage = _ablesung_pruefen(meter_id, reading_date, value, value_nt)
     if frage and not eingabe.wahrheit('trotzdem'):
         return jsonify({'error': frage, 'nachfrage': True}), 409
@@ -2519,9 +2546,9 @@ def update_reading(id):
         try:
             _nt_stand_pruefen(reading.meter, reading.value_nt, bisher=stand_vorher[2])
             if reading.reading_date != stand_vorher[0]:
-                vorher = vor_dem_wechseltag(reading.meter, reading.reading_date)
-                if vorher:
-                    raise EingabeFehler(vorher, 'reading_date')
+                absage = ausserhalb_der_kette(reading.meter, reading.reading_date)
+                if absage:
+                    raise EingabeFehler(absage, 'reading_date')
             frage = _ablesung_pruefen(reading.meter_id, reading.reading_date, reading.value,
                                       reading.value_nt, eigene_id=reading.id)
         except EingabeFehler:
@@ -2724,35 +2751,86 @@ def get_zeitraumvorschlag(tenant_id):
         return jsonify({'beginn': None, 'ende': None, 'gruende': [str(e)]}), 200
 
 # --- Tenant Cost Profiles ---
+@app.route('/api/tenants/<int:tenant_id>/profiles/percentages', methods=['GET'])
+def get_tenant_percentage_totals(tenant_id):
+    from nebenkostenfix.prozent import summenabschnitte
+    from nebenkostenfix.prozentprofile import andere_anteile
+    from nebenkostenfix.zeitraum import grenze
+
+    mieter = db.get_or_404(Tenant, tenant_id)
+    andere = andere_anteile(mieter)
+    return jsonify({
+        k.id: [{'start': von.isoformat(), 'end': bis.isoformat() if bis else None,
+                'percentage': str(summe)}
+               for von, bis, summe in summenabschnitte(
+                   andere.get(k.id, []), mieter.move_in_date,
+                   grenze(mieter.move_out_date) if mieter.move_out_date else None)]
+        for k in CostCategory.query.all()
+    }), 200
+
+
 @app.route('/api/tenants/<int:tenant_id>/profiles', methods=['GET'])
 def get_tenant_profiles(tenant_id):
     db.get_or_404(Tenant, tenant_id)
     profiles = TenantCostProfile.query.filter_by(tenant_id=tenant_id).all()
+    kostenarten = {k.id: k for k in CostCategory.query.all()}
     result = {}
     for p in profiles:
-        result[p.category_id] = p.billing_type
+        result[p.category_id] = ({'billing_type': p.billing_type, 'percentage': str(p.percentage)}
+                                 if p.billing_type == 'prozent' else p.billing_type)
+        kat = kostenarten.get(p.category_id)
+        if p.billing_type == 'prozent' and kat and betrkv.ist_heizkosten(kat.name, kat.betrkv_nr):
+            result[p.category_id]['heizkostenv_bestaetigt'] = p.heizkostenv_bestaetigt
     return jsonify(result), 200
 
 @app.route('/api/tenants/<int:tenant_id>/profiles', methods=['POST'])
 def save_tenant_profiles(tenant_id):
+    from nebenkostenfix.prozentprofile import pruefe_summe
+
     # Erst den Mieter: SQLite setzt den Fremdschluessel nicht durch und
     # vergibt eine freie Nummer neu. Profile fuer eine unbekannte Nummer
     # erbte sonst der naechste neue Mieter, etwa 'ignoriert' fuer eine
     # Kostenart, die dann still in seiner Abrechnung fehlte.
-    db.get_or_404(Tenant, tenant_id)
+    mieter = db.get_or_404(Tenant, tenant_id)
     # Geprueft wird vor dem Loeschen: die alten Profile sind weg, sobald die
     # Schleife laeuft, und eine Absage mittendrin liesse den Mieter ohne
     # Kostenprofile zurueck. Die Namen der Kostenarten gehen mit in die
     # Pruefung, damit die Meldung die Zeile benennt (F-25, NK-096).
-    namen = {k.id: k.name for k in CostCategory.query.all()}
+    kostenarten = {k.id: k for k in CostCategory.query.all()}
+    namen = {k.id: k.name for k in kostenarten.values()}
     profile = kostenprofile(request.get_json(silent=True), namen)
+    # Dann jede Kostenart, aus demselben Grund wie beim Mieter: Ein Profil
+    # fuer eine freie Nummer erbte die naechste neue Kostenart, etwa
+    # 'ignoriert', und sie fiele still aus der Abrechnung dieses Mieters.
+    # delete_category raeumt die Profile deshalb beim Loeschen ab; hier wird
+    # der Weg beim Speichern zu. Auch das vor dem Loeschen, damit die alten
+    # Profile bei einer Absage vollstaendig bleiben. validation.py kann das
+    # nicht pruefen, sie fragt die Datenbank absichtlich nicht.
+    for nummer in profile:
+        if nummer not in namen:
+            raise EingabeFehler(
+                f'Die Kostenart Nr. {nummer} gibt es nicht (mehr). '
+                'Bitte laden Sie die Seite neu.', feld=f'kostenart_{nummer}')
+    heizkosten_ids = {k.id for k in kostenarten.values() if betrkv.ist_heizkosten(k.name, k.betrkv_nr)}
+    for kat_id, wert in profile.items():
+        if (kat_id in heizkosten_ids and isinstance(wert, dict)
+                and wert.get('heizkostenv_bestaetigt') is not True):
+            raise EingabeFehler(
+                f'Kostenart „{namen[kat_id]}“: Bitte den Hinweis zu § 2 HeizkostenV '
+                'lesen und die Prüfung der Zulässigkeit ausdrücklich bestätigen.',
+                feld=f'kostenart_{kat_id}')
+    pruefe_summe(mieter, profile, namen)
     TenantCostProfile.query.filter_by(tenant_id=tenant_id).delete()
 
-    for cat_id, billing_type in list(profile.items()):
+    for cat_id, wert in list(profile.items()):
+        billing_type = wert['billing_type'] if isinstance(wert, dict) else wert
         eintrag = TenantCostProfile(
             tenant_id=tenant_id,
             category_id=cat_id,
-            billing_type=billing_type
+            billing_type=billing_type,
+            percentage=wert['percentage'] if isinstance(wert, dict) else None,
+            heizkostenv_bestaetigt=(cat_id in heizkosten_ids and isinstance(wert, dict)
+                                   and wert.get('heizkostenv_bestaetigt') is True)
         )
         db.session.add(eintrag)
 
