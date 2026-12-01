@@ -6,6 +6,14 @@ frühesten Stand an den alten. Ein Stand am Nachfolger vor dem Wechseltag
 verschöbe diesen Anschluss, und der Verbrauch des alten Zählers ginge
 verloren. Formular, Berichtigung und Tabellenimport weisen ihn deshalb ab.
 
+Die Gegenrichtung gilt genauso: ein Stand am ausgebauten Zähler nach dem
+Wechseltag verschöbe dessen letzten Stand und damit den Wechseltag des
+Nachfolgers, dessen echte Stände dann als „davor“ abgewiesen würden. Die
+Grenze am alten Zähler ist der früheste Stand seines Nachfolgers (der
+Anfangsstand aus dem Wechsel), denn dort hängt der Rechenkern den neuen
+Zähler an. Sie hängt bewusst nicht am letzten Stand des alten Zählers: Wird
+gerade dessen Endstand berichtigt, wäre das der Stand selbst.
+
 Das Modul hängt nur an ``models``, damit ``app`` und ``tabellenimport`` es
 ohne Zirkelimport nutzen können.
 """
@@ -38,3 +46,34 @@ def vor_dem_wechseltag(zaehler, datum: date) -> str | None:
         return None
     return (f'Der Zähler ersetzt seit dem {tag:%d.%m.%Y} einen alten Zähler. '
             'Stände davor gehören an den alten Zähler.')
+
+
+def ersetzt_am(zaehler) -> date | None:
+    """Der Tag des frühesten Stands am Nachfolger, also der Anfangsstand aus dem Wechsel.
+
+    None, wenn kein Zähler diesen ersetzt oder der Nachfolger keinen Stand hat.
+    """
+    from nebenkostenfix.models import Meter, MeterReading
+    nachfolger = [m.id for m in Meter.query.filter_by(ersetzt_id=zaehler.id)]
+    if not nachfolger:
+        return None
+    erster = (MeterReading.query.filter(MeterReading.meter_id.in_(nachfolger))
+              .order_by(MeterReading.reading_date.asc()).first())
+    return erster.reading_date if erster else None
+
+
+def nach_dem_wechseltag(zaehler, datum: date) -> str | None:
+    """Der Text der Absage, wenn ``datum`` nach dem Ausbau des Zählers liegt, sonst None.
+
+    Der Wechseltag selbst gilt nicht als „danach“: dort steht der Endstand.
+    """
+    tag = ersetzt_am(zaehler)
+    if tag is None or datum <= tag:
+        return None
+    return (f'Der Zähler wurde am {tag:%d.%m.%Y} durch einen neuen Zähler ersetzt. '
+            'Stände danach gehören an den neuen Zähler.')
+
+
+def ausserhalb_der_kette(zaehler, datum: date) -> str | None:
+    """Die Absage, wenn ``datum`` vor dem Einbau oder nach dem Ausbau des Zählers liegt."""
+    return vor_dem_wechseltag(zaehler, datum) or nach_dem_wechseltag(zaehler, datum)

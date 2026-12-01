@@ -25,12 +25,13 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.22.2: Fehlerbehebungen bei der nachgereichten zweiten PDF-Fassung und beim Zeitraumvorschlag. Die Rechenregeln sind unverändert.
+Version 0.23.0: Kosten nach vereinbartem Prozentsatz verteilen, dazu Fehlerbehebungen beim Zählerwechsel, bei den Kostenprofilen und beim Zeitraumvorschlag. Für die bisherigen Umlagearten rechnet die App wie bisher.
 
-- Behoben: Eine nachgereichte zweite PDF-Fassung entsteht nur mit denselben Beträgen wie die festgesetzte Abrechnung; sonst bittet die App zuerst um eine Korrektur.
-- Behoben: Die zweite PDF-Fassung rechnet mit derselben Auswahl an Kostenarten wie die Abrechnung.
-- Behoben: Der Zeitraumvorschlag bleibt nicht mehr aus, wenn eine Rechnung mitten im Abrechnungsjahr beginnt und die Kostenart im Jahr davor keine Rechnung hatte.
-- Behoben: Die Hinweise des Zeitraumvorschlags stimmen, wenn nur Rechnungen für andere Wohnungen vorliegen oder mehrere Kostenarten fehlen.
+- Neu: Umlage nach Prozentsatz im Kostenprofil, je Kostenart mit dem vertraglich vereinbarten Anteil; der nicht verteilte Rest bleibt beim Vermieter. Bei Heizung und Warmwasser erst nach ausdrücklicher Bestätigung des Hinweises zu § 2 HeizkostenV.
+- Behoben: Am ausgebauten Zähler lässt sich kein Stand nach dem Wechseltag mehr erfassen.
+- Behoben: Beim Zählerwechsel übernimmt der neue Zähler die Maßeinheit des alten, etwa kWh beim Wärmemengenzähler.
+- Behoben: Kostenprofile für eine Kostenart, die es nicht gibt, werden abgewiesen.
+- Behoben: Der Zeitraumvorschlag nennt den Grund, wenn nur Rechnungen erfasst sind, die dem Mieter nicht berechnet werden.
 
 ## Produktmerkmale
 

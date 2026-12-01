@@ -43,6 +43,9 @@ Die Regeln, in dieser Reihenfolge:
    Haus oder diese Wohnung vor, gibt es keinen Vorschlag (F-126: eine leere
    Menge hat keine Lücke, und der Vorschlag sagte „decken den ganzen Zeitraum
    ab“). Rechnungen nur für andere Wohnungen zählen nicht, der Grund sagt das.
+   Liegen für das ganze Haus oder diese Wohnung nur Rechnungen vor, deren
+   Kostenart der Mieter laut Kostenprofil nicht trägt („ignoriert“), sagt
+   der Grund das und nennt die Kostenarten.
 7. **Heizungsstand** -- hat ein Wärmezähler der Wohnung oder des Hauses
    keinen Stand innerhalb einer Woche um das Ende, nennt der Vorschlag die
    nächste Ablesung. Abrechnen geht trotzdem; die App schätzt dann nach
@@ -287,6 +290,28 @@ def _soll_hinweis(namen: list, eigenes: dict) -> str:
             f'oder diese Wohnung erfasst. {woher} {schluss}')
 
 
+def _nur_ignoriert_hinweis(beginn: date, ziel: date, ignoriert: list) -> str:
+    """Der Grund, wenn im Zeitraum nur Rechnungen liegen, die der Mieter nicht trägt.
+
+    ``ignoriert`` sind die Rechnungen für das ganze Haus oder diese Wohnung,
+    deren Kostenart im Kostenprofil des Mieters auf „Wird diesem Mieter nicht
+    berechnet“ steht. „Keine Rechnung erfasst“ stimmte dann nicht: Die
+    Rechnungsliste zeigt sie. Die Zahl der Rechnungen bestimmt „ist … wird“
+    oder „sind … werden“, die Zahl der Kostenarten „steht“ oder „stehen“.
+    """
+    namen = sorted({r.kategorie.name for r in ignoriert})
+    if len(ignoriert) == 1:
+        erfasst = ('ist nur eine Rechnung für das ganze Haus oder diese Wohnung erfasst, '
+                   'die diesem Mieter nicht berechnet wird')
+    else:
+        erfasst = ('sind nur Rechnungen für das ganze Haus oder diese Wohnung erfasst, '
+                   'die diesem Mieter nicht berechnet werden')
+    steht = 'steht' if len(namen) == 1 else 'stehen'
+    return (f'Für {_d(beginn)}–{_d(ziel)} {erfasst}: {_aufzaehlung(namen)} {steht} in seinem '
+            'Kostenprofil auf „Wird diesem Mieter nicht berechnet“. Erfassen Sie die übrigen '
+            'Rechnungen, dann schlägt die App den Zeitraum vor.')
+
+
 def vorschlag(tenant_id: int, heute: date) -> dict:
     """``{'beginn', 'ende', 'gruende'}``; ohne Vorschlag sind beide ``None``."""
     from nebenkostenfix.models import CostInvoice, Tenant, TenantBillingReport, db
@@ -352,6 +377,10 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
     profil_ohne_rechnung = sorted(set(soll) - im_zeitraum - set(ohne_rechnung))
 
     if not rechnungen:
+        ignoriert = [r for r in vorgang.rechnungen if not zaehlt(r.kategorie)
+                     and (not r.wohnung_id or r.wohnung_id == vorgang.wohnung.id)]
+        if ignoriert:
+            return _ohne(gruende + [_nur_ignoriert_hinweis(beginn, ziel, ignoriert)])
         # Rechnungen nur für andere Wohnungen zählen nicht; „keine Rechnung
         # erfasst“ allein stimmte dann nicht, die Rechnungsliste zeigt sie.
         return _ohne(gruende + [f'Für {_d(beginn)}–{_d(ziel)} ist noch keine Rechnung für '

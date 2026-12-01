@@ -344,7 +344,7 @@ from nebenkostenfix.kategorien import init_kategorien
 from flask_migrate import Migrate
 from contextlib import contextmanager
 from nebenkostenfix.validation import Eingabe, EingabeFehler, init_validation, kostenprofile
-from nebenkostenfix.zaehlerkette import vor_dem_wechseltag
+from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
 from nebenkostenfix.fehler import init_fehlerbehandlung, protokoll
 from datetime import datetime, timedelta, date
@@ -2250,9 +2250,15 @@ _WECHSELFELD = {'value': 'endstand', 'value_nt': 'endstand_nt', 'reading_date': 
 def zaehlerwechsel(id):
     """Zaehlerwechsel (NK-258): Endstand des alten, Anfangsstand des neuen.
 
-    Der neue Zaehler uebernimmt Kostenart, Immobilie, Wohnung und Tarif des
-    alten und verweist auf ihn; der Rechenkern summiert beide Teile. Beide
-    Staende stehen am selben Tag.
+    Der neue Zaehler uebernimmt Kostenart, Immobilie, Wohnung, Tarif und
+    Einheit des alten und verweist auf ihn; der Rechenkern summiert beide
+    Teile. Beide Staende stehen am selben Tag.
+
+    Die Einheit kommt aus ``_einheit_am_zaehler(alt)``, nicht aus dem
+    Formular: die Kette rechnet in der Einheit des Nachfolgers, und ein
+    Warmwasser-Waermemengenzaehler in kWh (Phase 55) waere sonst nach dem
+    Tausch m3 -- der Nenner der Heizkostenverteilung waere gemischt. Wer
+    sie aendern will, tut das per PUT /api/meters/<id>.
     """
     alt = Meter.query.get_or_404(id)
     if Meter.query.filter_by(ersetzt_id=alt.id).first():
@@ -2284,6 +2290,7 @@ def zaehlerwechsel(id):
         is_official=alt.is_official, heizungsanlage_id=alt.heizungsanlage_id,
         ort=eingabe.text('ort', maxlaenge=100) if eingabe.vorhanden('ort') else alt.ort,
         geeicht_bis=eingabe.datum('geeicht_bis'), ersetzt_id=alt.id,
+        einheit=_einheit_am_zaehler(alt),
     )
     db.session.add(neu)
     db.session.flush()
@@ -2456,11 +2463,12 @@ def create_reading():
     # Zaehlwerke dazu. Vor dem Foto, damit nichts in der Ablage liegt.
     _nt_stand_pruefen(meter, value_nt)
     _beide_zaehlwerke_pruefen(meter, value_nt)
-    # Vor dem Wechseltag gehoert ein Stand an den alten Zaehler: hart, wie die
-    # Gegenrichtung im Wechseldialog, und bevor ein Foto in der Ablage liegt.
-    vorher = vor_dem_wechseltag(meter, reading_date)
-    if vorher:
-        raise EingabeFehler(vorher, 'reading_date')
+    # Vor dem Wechseltag gehoert ein Stand an den alten Zaehler, nach dem
+    # Ausbau an den neuen: hart, wie im Wechseldialog, und bevor ein Foto in
+    # der Ablage liegt.
+    absage = ausserhalb_der_kette(meter, reading_date)
+    if absage:
+        raise EingabeFehler(absage, 'reading_date')
     frage = _ablesung_pruefen(meter_id, reading_date, value, value_nt)
     if frage and not eingabe.wahrheit('trotzdem'):
         return jsonify({'error': frage, 'nachfrage': True}), 409
@@ -2538,9 +2546,9 @@ def update_reading(id):
         try:
             _nt_stand_pruefen(reading.meter, reading.value_nt, bisher=stand_vorher[2])
             if reading.reading_date != stand_vorher[0]:
-                vorher = vor_dem_wechseltag(reading.meter, reading.reading_date)
-                if vorher:
-                    raise EingabeFehler(vorher, 'reading_date')
+                absage = ausserhalb_der_kette(reading.meter, reading.reading_date)
+                if absage:
+                    raise EingabeFehler(absage, 'reading_date')
             frage = _ablesung_pruefen(reading.meter_id, reading.reading_date, reading.value,
                                       reading.value_nt, eigene_id=reading.id)
         except EingabeFehler:
@@ -2791,6 +2799,18 @@ def save_tenant_profiles(tenant_id):
     kostenarten = {k.id: k for k in CostCategory.query.all()}
     namen = {k.id: k.name for k in kostenarten.values()}
     profile = kostenprofile(request.get_json(silent=True), namen)
+    # Dann jede Kostenart, aus demselben Grund wie beim Mieter: Ein Profil
+    # fuer eine freie Nummer erbte die naechste neue Kostenart, etwa
+    # 'ignoriert', und sie fiele still aus der Abrechnung dieses Mieters.
+    # delete_category raeumt die Profile deshalb beim Loeschen ab; hier wird
+    # der Weg beim Speichern zu. Auch das vor dem Loeschen, damit die alten
+    # Profile bei einer Absage vollstaendig bleiben. validation.py kann das
+    # nicht pruefen, sie fragt die Datenbank absichtlich nicht.
+    for nummer in profile:
+        if nummer not in namen:
+            raise EingabeFehler(
+                f'Die Kostenart Nr. {nummer} gibt es nicht (mehr). '
+                'Bitte laden Sie die Seite neu.', feld=f'kostenart_{nummer}')
     heizkosten_ids = {k.id for k in kostenarten.values() if betrkv.ist_heizkosten(k.name, k.betrkv_nr)}
     for kat_id, wert in profile.items():
         if (kat_id in heizkosten_ids and isinstance(wert, dict)
