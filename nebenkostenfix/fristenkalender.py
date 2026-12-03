@@ -69,19 +69,24 @@ def termine(berichte, letzte_zeitraeume, soll, zaehler, heute: date,
     """
     liste = []
 
-    def neu(art, schluessel, datum, titel):
+    def neu(art, schluessel, datum, titel, abrechnung_id=None):
+        # abrechnung_id (#64): bei Abrechnungs- und Einwendungsfrist die
+        # Abrechnung, sonst None. Programme ordnen die Frist damit zu, ohne
+        # die uid zu zerlegen; die .ics-Datei bleibt unveraendert.
         if datum >= heute:
             liste.append({'datum': datum.isoformat(), 'art': art, 'titel': titel,
-                          'uid': f'{art}-{schluessel}@nebenkostenfix'})
+                          'uid': f'{art}-{schluessel}@nebenkostenfix',
+                          'abrechnung_id': abrechnung_id})
 
     for rid, wer, frist_ende, zugestellt_am in berichte:
         if zugestellt_am is None:
             # Ohne Zugang zaehlt die Abrechnungsfrist; die Einwendungsfrist
             # gibt es erst mit Zugang -- geschaetzt wird nicht (R-FRIST-05).
-            neu('abrechnungsfrist', rid, frist_ende, f'Ende der Abrechnungsfrist: {wer}')
+            neu('abrechnungsfrist', rid, frist_ende, f'Ende der Abrechnungsfrist: {wer}',
+                abrechnung_id=rid)
         else:
             neu('einwendungsfrist', rid, einwendungsfrist(zugestellt_am),
-                f'Ende der Einwendungsfrist: {wer}')
+                f'Ende der Einwendungsfrist: {wer}', abrechnung_id=rid)
     for hid, haus, ende in letzte_zeitraeume:
         tag = naechste_ablesung(ende)
         while tag < heute:  # ein Jahr nicht abgerechnet: der Stichtag laeuft weiter

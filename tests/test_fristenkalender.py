@@ -59,7 +59,7 @@ def test_ablesung_zaehlt_den_schalttag_mit():
     liste = fk.termine([], [(4, 'Haus H', D(2023, 2, 28))], [], [], D(2024, 1, 1))
     assert liste == [{'datum': '2024-02-29', 'art': 'ablesung',
                       'titel': 'Zähler ablesen: Haus H (Ende des Abrechnungszeitraums)',
-                      'uid': 'ablesung-4-20240229@nebenkostenfix'}]
+                      'uid': 'ablesung-4-20240229@nebenkostenfix', 'abrechnung_id': None}]
 
 
 def test_ablesung_rollt_ueber_nicht_abgerechnete_jahre_weiter():
@@ -195,3 +195,26 @@ def test_ohne_bestand_ist_der_kalender_leer_aber_gueltig(auth_client):
 def test_der_kalender_braucht_eine_anmeldung(anon_client):
     assert anon_client.get('/api/fristen').status_code == 401
     assert anon_client.get('/api/fristen.ics').status_code == 401
+
+
+# --- Zuordnung zur Abrechnung (#64) ----------------------------------------------
+
+def test_jede_frist_einer_abrechnung_nennt_deren_id():
+    """#64: Ein Programm ordnet Abrechnungs- und Einwendungsfrist ihrer
+    Abrechnung zu, ohne die ``uid`` des Kalenderexports zu zerlegen."""
+    liste = fk.termine([(7, 'A', D(2025, 12, 31), None), (8, 'B', D(2025, 12, 31), D(2025, 1, 5))],
+                       [(4, 'Haus H', D(2024, 12, 31))], [(5, 'A', D(2025, 3, 1), 80)],
+                       [(6, 'W-1', D(2026, 1, 1))], HEUTE, [(9, 'A', D(2024, 1, 1), False)])
+    ids = {t['art']: t['abrechnung_id'] for t in liste}
+    assert ids == {'abrechnungsfrist': 7, 'einwendungsfrist': 8, 'ablesung': None,
+                   'vorauszahlung': None, 'eichfrist': None, 'mietanpassung': None}
+
+
+def test_die_api_nennt_die_abrechnung_zur_frist(auth_client, bestand):
+    berichte = {r.zugestellt_am: r.id for r in TenantBillingReport.query.all()}
+    liste = auth_client.get('/api/fristen').get_json()['termine']
+    ids = {t['art']: t['abrechnung_id'] for t in liste}
+    assert ids['abrechnungsfrist'] == berichte[None]
+    assert ids['einwendungsfrist'] == berichte[D(2025, 1, 5)]
+    assert ids['vorauszahlung'] is None and ids['eichfrist'] is None
+

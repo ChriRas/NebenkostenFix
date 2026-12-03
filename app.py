@@ -4873,6 +4873,8 @@ def get_payments():
             'amount': p.amount,
             'payment_date': p.payment_date.isoformat() if p.payment_date else None,
             'type': p.type,
+            # #64: die Abrechnung, zu der eine Nebenkostenzahlung gehoert.
+            'billing_report_id': p.billing_report_id,
             'ist_beispiel': beispielimmobilie.ist_beispiel(
                 t.apartment.property if t.apartment else None)
         })
