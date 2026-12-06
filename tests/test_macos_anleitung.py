@@ -262,3 +262,32 @@ def test_das_readme_nennt_die_mac_app():
     assert not re.search(r'NebenkostenFix-\d', mac)
     assert '**Mac-App:**' in _readme_abschnitt('## Updates')
     assert 'NebenkostenFix-<version>-macOS-arm64.dmg' in _readme_abschnitt('### Versionen und Releases')
+
+
+def test_verbunden_mit_steht_direkt_nach_der_anmeldung():
+    """Review zu #73: „Oben im Fenster steht jetzt …“ gehört zu Schritt 4,
+    die Absätze zum Schlüsselbund kommen danach."""
+    abschnitt = ' '.join(_abschnitt('## 9. Mit einem Server verbinden').split())
+    schritt_4 = abschnitt.index('4. Melden Sie sich')
+    verbunden = abschnitt.index('Oben im Fenster steht jetzt „verbunden mit …“')
+    assert schritt_4 < verbunden < abschnitt.index('**Nach einer neuen Version**')
+    assert verbunden < abschnitt.index('Benutzen auch andere Ihren Mac')
+
+
+def test_entfernen_nennt_das_abmelden_vorher():
+    """Review zu #73: Wer die App löscht, ohne sich abzumelden, lässt den
+    Eintrag im Schlüsselbund stehen (siehe docs/servermodus.md)."""
+    abschnitt = ' '.join(_abschnitt('## 8. NebenkostenFix entfernen').split())
+    assert abschnitt.index('„Ablage“ → „Abmelden“') < abschnitt.index('in den Papierkorb')
+    assert 'Schlüsselbund' in abschnitt
+
+
+def test_wer_nicht_angemeldet_bleiben_will_meldet_sich_ab():
+    """Review zu #73: Wer die Rückfrage nicht mehr sehen will, braucht einen
+    Weg für Laien. Am Mac geprüft (06.12.2026, DMG 0.22.0 → 0.23.0): Nach
+    „Immer erlauben“ und „Ablage“ → „Abmelden“ ist der Eintrag weg, und beim
+    nächsten Start fragt macOS nicht mehr."""
+    abschnitt = ' '.join(_abschnitt('## 9. Mit einem Server verbinden').split())
+    rest = abschnitt.split('Klicken Sie stattdessen auf „Ablehnen“', 1)[1]
+    assert rest.index('**Immer erlauben**') < rest.index('„Ablage“ → „Abmelden“')
+    assert 'entfernt die App den Eintrag' in rest

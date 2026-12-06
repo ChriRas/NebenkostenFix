@@ -109,8 +109,9 @@ Beim nächsten Start beginnt NebenkostenFix mit leeren Daten.
 
 ## 8. NebenkostenFix entfernen
 
-Beenden Sie die App und legen Sie sie aus „Programme“ in den Papierkorb. Ihre Daten bleiben
-dabei erhalten. Wenn Sie auch die Daten entfernen möchten, legen Sie zusätzlich den Ordner
+Haben Sie „Angemeldet bleiben“ benutzt, melden Sie sich vorher über „Ablage“ → „Abmelden“ ab.
+Sonst bleibt der Eintrag im Schlüsselbund stehen. Beenden Sie dann die App und legen Sie sie aus
+„Programme“ in den Papierkorb. Ihre Daten bleiben dabei erhalten. Wenn Sie auch die Daten entfernen möchten, legen Sie zusätzlich den Ordner
 `~/Library/Application Support/NebenkostenFix` in den Papierkorb. Sichern Sie vorher, was Sie
 behalten möchten.
 
@@ -140,18 +141,20 @@ Wenn Ihr Server läuft:
    bei **Angemeldet bleiben**, meldet sich die App beim nächsten Start selbst an. Ohne Haken
    fragt sie bei jedem Start.
 
+Oben im Fenster steht jetzt „verbunden mit …“. So sehen Sie immer, dass Sie mit den Daten auf
+dem Server arbeiten. Ihre Daten vom Mac kommen dabei nicht auf den Server.
+
 **Nach einer neuen Version** fragt macOS einmal, ob NebenkostenFix auf Ihren Schlüsselbund
 zugreifen darf. Dort merkt sich die App, dass Sie angemeldet bleiben. Geben Sie das Passwort
 Ihres Macs ein und klicken Sie auf **Immer erlauben**. Bis zur nächsten Version fragt macOS dann
 nicht mehr. Klicken Sie stattdessen auf „Ablehnen“, fragt die App wieder nach Ihrem Passwort
-für den Server.
+für den Server. Möchten Sie gar nicht mehr angemeldet bleiben, klicken Sie besser einmal auf
+**Immer erlauben** und melden Sie sich dann über „Ablage“ → „Abmelden“ ab. Dann entfernt die App
+den Eintrag, und macOS fragt nicht mehr.
 
 Benutzen auch andere Ihren Mac, lassen Sie den Haken besser weg. Abmelden geht oben rechts in
 der App oder über das Menü „Ablage“ → „Abmelden“. Danach fragt die App beim nächsten Start
 wieder nach Ihrem Passwort.
-
-Oben im Fenster steht jetzt „verbunden mit …“. So sehen Sie immer, dass Sie mit den Daten auf
-dem Server arbeiten. Ihre Daten vom Mac kommen dabei nicht auf den Server.
 
 **Was mit einem Server auf dem Mac noch nicht geht:** Die App kann dann keine Dateien speichern
 und keine Belege öffnen. Das betrifft zum Beispiel Exporte und PDF-Dateien. Drucken geht.
