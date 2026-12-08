@@ -496,6 +496,7 @@ def test_auffrischen_rotiert_das_token_ohne_das_fenster(monkeypatch):
 @pytest.mark.parametrize('status, bleibt', [(401, False), (429, True), (0, True), (500, True)])
 def test_auffrischen_scheitert_wie_der_start(monkeypatch, status, bleibt):
     still, attrappe = _still()
+    still._erneuert_um = desktop.time.time() - desktop.AUFFRISCHEN_NACH_S
     server = Server()
     server.antworten['/api/geraete/erneuern'] = (status, {})
     monkeypatch.setattr(desktop, '_geraete_post', server)
@@ -544,12 +545,92 @@ def test_faellig_erst_nach_zwanzig_stunden(monkeypatch):
     monkeypatch.setattr(desktop.time, 'time', lambda: uhr[0])
     still, _ = _still()
     monkeypatch.setattr(desktop, '_geraete_post', Server())
-    assert still.faellig()  # noch nie erneuert
+    assert not still.faellig()  # in diesem Lauf noch nie erneuert
     assert still.auffrischen(BASIS)
     uhr[0] += desktop.AUFFRISCHEN_NACH_S - 1
     assert not still.faellig()
     uhr[0] += 1
     assert still.faellig()
+
+
+class _Zaehlend(Attrappe):
+    """Zählt, wie oft die App den Schlüsselbund liest: Unter macOS kann jedes
+    Lesen nach einem Update die Rückfrage zeigen."""
+
+    def __init__(self):
+        super().__init__()
+        self.gelesen = 0
+
+    def get_password(self, dienst, konto):
+        self.gelesen += 1
+        return super().get_password(dienst, konto)
+
+
+@pytest.mark.parametrize('weg', ['ohne_token', 'abholen_scheitert'])
+def test_ohne_geraete_sitzung_liest_der_faden_den_schluesselbund_nicht(monkeypatch, weg):
+    """Review zu #80, Punkt 2: Ohne Geräte-Sitzung im Fenster gibt es nichts
+    offen zu halten. Nach „Ablehnen“ käme die Rückfrage von macOS sonst alle
+    30 Minuten wieder."""
+    attrappe = _Zaehlend()
+    still = desktop.StilleAnmeldung(desktop.Schluesselbund(attrappe))
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    if weg == 'ohne_token':
+        assert still.ziel(BASIS, '/') is None
+    else:
+        server.antworten['/api/geraete/abholen'] = (0, {})
+        still.abholen(BASIS, 'abholcode')
+    vorher = attrappe.gelesen
+    assert not still.faellig()
+    schlafen, _ = _schlafen(3)
+    with pytest.raises(_Ende):
+        desktop.auffrischen_lassen(still, lambda: BASIS, schlafen)
+    assert attrappe.gelesen == vorher
+    assert '/api/geraete/erneuern' not in server.pfade()
+
+
+class _UnterSperre(Attrappe):
+    """Merkt sich bei jedem Zugriff, ob die Sperre gehalten ist."""
+
+    def __init__(self):
+        super().__init__()
+        self.still = None
+        self.gesperrt = []
+
+    def _merken(self):
+        if self.still is not None:
+            self.gesperrt.append(self.still._sperre.locked())
+
+    def get_password(self, dienst, konto):
+        self._merken()
+        return super().get_password(dienst, konto)
+
+    def set_password(self, dienst, konto, wert):
+        self._merken()
+        super().set_password(dienst, konto, wert)
+
+    def delete_password(self, dienst, konto):
+        self._merken()
+        super().delete_password(dienst, konto)
+
+
+@pytest.mark.parametrize('weg', ['abholen', 'abmelden'])
+def test_abholen_und_abmelden_unter_der_sperre(monkeypatch, weg):
+    """Review zu #80, Punkt 3: Der Faden schreibt jetzt auch. Liefe
+    ``auffrischen`` während des Abmeldens, landete das neue Token nach dem
+    Löschen im Schlüsselbund, obwohl das Gerät auf dem Server weg ist."""
+    attrappe = _UnterSperre()
+    attrappe.set_password(desktop.DIENST, BASIS, 'nkg_alt')
+    still = desktop.StilleAnmeldung(desktop.Schluesselbund(attrappe))
+    attrappe.still = still
+    attrappe.gesperrt.clear()
+    monkeypatch.setattr(desktop, '_geraete_post', Server())
+    if weg == 'abholen':
+        still.abholen(BASIS, 'abholcode')
+    else:
+        assert still.abmelden(BASIS)
+    assert attrappe.gesperrt and all(attrappe.gesperrt)
+    assert not still._sperre.locked()
 
 
 @pytest.mark.parametrize('weg', ['start', 'abholen'])

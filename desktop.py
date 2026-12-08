@@ -803,14 +803,22 @@ class StilleAnmeldung:
 
     def faellig(self) -> bool:
         """Ist die Erneuerung im Hintergrund dran? Der Server hält die Sitzung
-        nur 24 Stunden nach der letzten offen (geraete.OFFEN_SEIT_ERNEUERUNG)."""
-        return (self._erneuert_um is None
-                or time.time() - self._erneuert_um >= AUFFRISCHEN_NACH_S)
+        nur 24 Stunden nach der letzten offen (geraete.OFFEN_SEIT_ERNEUERUNG).
+        Erst wenn in diesem Lauf schon erneuert oder abgeholt wurde: Ohne
+        Geräte-Sitzung gibt es nichts offen zu halten, und nach „Ablehnen“
+        fragte macOS sonst alle 30 Minuten (Review zu #80)."""
+        return (self._erneuert_um is not None
+                and time.time() - self._erneuert_um >= AUFFRISCHEN_NACH_S)
 
     def abholen(self, basis: str, code: str) -> None:
         if code in self._abgeholt:
             return
         self._abgeholt.add(code)
+        # Blockierend: Der Faden schreibt sonst womöglich gleichzeitig.
+        with self._sperre:
+            self._abholen(basis, code)
+
+    def _abholen(self, basis: str, code: str) -> None:
         alt = self.bund.lesen(basis)
         status, antwort = _geraete_post(basis, '/api/geraete/abholen',
                                         {'code': code, 'name': rechnername()})
@@ -882,9 +890,12 @@ class StilleAnmeldung:
 
     def abmelden(self, basis: str) -> bool:
         """Lokal zuerst: ist der Server nicht erreichbar, ist das Gerät hier
-        trotzdem abgemeldet. Auf dem Server verfällt es nach 30 Tagen."""
-        token = self.bund.lesen(basis)
-        self.bund.loeschen(basis)
+        trotzdem abgemeldet. Auf dem Server verfällt es nach 30 Tagen.
+        Blockierend unter der Sperre: Liefe ``auffrischen`` gleichzeitig, stünde
+        das neue Token nach dem Löschen wieder im Schlüsselbund (Review zu #80)."""
+        with self._sperre:
+            token = self.bund.lesen(basis)
+            self.bund.loeschen(basis)
         if token:
             _geraete_post(basis, '/api/geraete/widerrufen', {'token': token}, zeit=5)
         return token is not None
