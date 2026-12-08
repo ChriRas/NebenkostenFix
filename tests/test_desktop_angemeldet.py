@@ -827,3 +827,5 @@ def test_die_anleitung_sagt_dass_die_geraete_sitzung_offen_bleibt():
     assert 'Die App meldet sich beim nächsten Klick selbst wieder an' not in text
     for wort in ('bleibt die Sitzung offen', 'einmal am Tag', '24 Stunden'):
         assert wort in text, wort
+    # Review zu #80: Die Frist hängt auch an der Sitzung selbst.
+    assert 'höchstens einen Tag nach ihrer letzten Nutzung' in text

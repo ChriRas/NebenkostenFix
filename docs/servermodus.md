@@ -150,10 +150,12 @@ selbst an, und die Leerlauf-Grenze meldet sie nicht mehr ab:
   warnt nicht, dass sie abmeldet, und nach einer Pause lädt das Fenster nicht neu. Damit
   das Token trotzdem rotiert und „Zuletzt benutzt“ stimmt, erneuert die App das Gerät etwa
   einmal am Tag im Hintergrund (nach 20 Stunden, ohne das Fenster). Offen hält der Server
-  die Sitzung nur bis 24 Stunden nach der letzten Erneuerung. Danach gilt die Grenze wieder:
-  Der erste Klick nach Ablauf führt kurz über die Anmeldeseite, und die App meldet sich
-  dabei selbst wieder an. Das betrifft etwa eine ältere App oder einen Rechner, der lange im
-  Ruhezustand war.
+  die Sitzung nur bis 24 Stunden nach der letzten Erneuerung, und nur, wenn die Sitzung
+  selbst in den letzten 24 Stunden benutzt wurde. Eine alte Kopie des Sitzungs-Cookies gilt
+  so höchstens einen Tag nach ihrer letzten Nutzung. Danach gilt die Grenze wieder: Der
+  erste Klick nach Ablauf führt kurz über die Anmeldeseite, und die App meldet sich dabei
+  selbst wieder an. Das betrifft etwa eine ältere App, einen Rechner, der lange im
+  Ruhezustand war, oder ein Fenster, in dem einen Tag lang niemand etwas getan hat.
   Einen unbeaufsichtigten Rechner schützt die Leerlauf-Grenze mit Häkchen also nicht. Wer
   ihn allein lässt, sperrt ihn oder meldet sich ab. Deshalb gehört das Häkchen nur auf
   einen Rechner, den sonst niemand benutzt.

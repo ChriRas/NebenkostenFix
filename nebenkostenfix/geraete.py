@@ -15,7 +15,8 @@ Der Ablauf, damit das Token nie in einer Adresse oder im Fenster steht:
 2. Start: ``POST /api/geraete/erneuern`` gibt ein neues Token und einen
    Einmalcode; ``GET /geraete/anmelden?code=`` beginnt damit die Sitzung im
    Fenster. Die Leerlauf-Grenze haelt diese Sitzung nicht an, solange die App
-   das Geraet erneuert (``offen_halten``). Das tut sie etwa einmal am Tag im
+   das Geraet erneuert und die Sitzung selbst nicht laenger als einen Tag
+   still ist (``offen_halten``). Erneuern tut die App etwa einmal am Tag im
    Hintergrund, ohne das Fenster neu zu laden (Review zu #57). Bleibt die
    Erneuerung aus, gilt die Grenze wieder, und die App meldet sich danach
    still neu an.
@@ -57,7 +58,8 @@ ADRESS_PARAMETER = 'geraet'
 CODE_GUELTIG_S = 60
 OHNE_NUTZUNG = timedelta(days=30)
 # So lange nach der letzten Erneuerung haelt die Leerlauf-Grenze eine
-# Geraete-Sitzung nicht an. Die App erneuert nach 20 Stunden (desktop.py).
+# Geraete-Sitzung nicht an, und so lange darf die Sitzung selbst still sein.
+# Die App erneuert nach 20 Stunden (desktop.py).
 OFFEN_SEIT_ERNEUERUNG = timedelta(hours=24)
 HOECHSTENS = 10
 NAME_OHNE = 'Rechner ohne Namen'
@@ -260,15 +262,22 @@ def sitzung_gilt(user_id: int) -> bool:
     return geraet is not None and geraet.user_id == user_id and not verwaist(geraet)
 
 
-def offen_halten() -> bool:
+def offen_halten(still_s: int) -> bool:
     """Bleibt diese Sitzung ueber die Leerlauf-Grenze hinaus offen?
 
     Nur eine Geraete-Sitzung, und nur solange die App das Geraet erneuert:
     Sonst rotierte das Token nicht, „Zuletzt benutzt“ bliebe stehen, und nach
     30 Tagen fiele das Geraet mitten in der Arbeit heraus (Review zu #57). Ob
     Geraet und Konto passen, hat ``sitzung_gilt`` schon geprueft.
+
+    ``still_s``: so lange war die Sitzung selbst ohne Anfrage. Dieselbe Frist
+    gilt auch dafuer (Review zu #80): Flask nimmt ein Sitzungs-Cookie bis zu
+    31 Tage an, und eine alte Kopie gaelte sonst wieder, solange die App das
+    Geraet erneuert.
     """
     if session.get(SITZUNG_KEY) is None:
+        return False
+    if still_s > OFFEN_SEIT_ERNEUERUNG.total_seconds():
         return False
     geraet = zur_sitzung()
     return (geraet is not None

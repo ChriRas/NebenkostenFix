@@ -979,11 +979,12 @@ def init_auth(app):
             return _deny()
         # Abmeldung nach Leerlauf (F-57). Aeltere Sitzungen ohne Zeitstempel
         # bekommen jetzt einen und laufen ab da. Eine Geraete-Sitzung bleibt
-        # offen, solange die App das Geraet erneuert (Review zu #57).
+        # offen, solange die App das Geraet erneuert und die Sitzung selbst
+        # nicht laenger still ist als diese Frist (Review zu #57 und #80).
         jetzt = int(time.time())
         zuletzt = session.get(SESSION_AKTIV_KEY)
         if (zuletzt is not None and jetzt - int(zuletzt) > _leerlauf_s()
-                and not geraete.offen_halten()):
+                and not geraete.offen_halten(jetzt - int(zuletzt))):
             session.clear()
             return _deny()
         if zuletzt is None or jetzt - int(zuletzt) >= 60:
@@ -1197,8 +1198,9 @@ def init_auth(app):
             'desktop': bool(app.config.get('DESKTOP')),
             # NK-162: die Oberfläche warnt fünf Minuten vor der Abmeldung.
             'leerlauf_s': _leerlauf_s(),
-            # #52: eine Geraete-Sitzung meldet die App nach dem Leerlauf still
-            # wieder an; die Oberflaeche warnt dann nicht.
+            # #52: eine Geraete-Sitzung haelt die Leerlauf-Grenze nicht an,
+            # solange die App das Geraet erneuert; die Oberflaeche warnt dann
+            # nicht. Endet sie doch, meldet die App sich still wieder an.
             'geraet': session.get(geraete.SITZUNG_KEY) is not None,
             # Mit welchem Zugriffsschluessel ein Programm hier ist, sonst None.
             'schluessel': {'name': schluessel.name, 'umfang': schluessel.umfang}

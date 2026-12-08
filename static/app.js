@@ -1802,10 +1802,11 @@ function initBarrierearm() {
 const LEERLAUF_WARNUNG_MS = 5 * 60 * 1000;
 let leerlaufMs = 60 * 60 * 1000;
 let letzteBedienung = Date.now();
-// #52: Mit „Angemeldet bleiben“ meldet die Desktop-App sich nach der Grenze
-// beim nächsten Klick still wieder an. „Sie werden abgemeldet“ stimmte dann
-// nicht, und ginge die Seite selbst zur Anmeldung, lüde sie nach jeder Grenze
-// neu: Das Fenster blitzte im Leerlauf ständig.
+// #52: Mit „Angemeldet bleiben“ hält der Server die Sitzung der Desktop-App
+// über die Grenze offen, solange die App das Gerät erneuert. Endet sie doch,
+// meldet die App sich beim nächsten Klick still wieder an. „Sie werden
+// abgemeldet“ stimmte also nicht, und ginge die Seite selbst zur Anmeldung,
+// lüde sie nach jeder Grenze neu: Das Fenster blitzte im Leerlauf ständig.
 let leerlaufStill = false;
 
 async function initLeerlauf() {
