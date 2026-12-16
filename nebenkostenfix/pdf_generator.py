@@ -10,12 +10,12 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from datetime import datetime
 from decimal import Decimal
 from nebenkostenfix.pdf_cover_page import (
-    build_cover_page_elements, COLOR_BORDER, COLOR_MUTED,
+    build_cover_page_elements, nachberechnung_summen, COLOR_BORDER, COLOR_MUTED,
 )
 from nebenkostenfix.anschreiben import saetze as anschreiben_saetze
 from nebenkostenfix.girocode_generator import (
     _format_iban_display, build_girocode_elements, vermieter_art, vermieter_ausweis)
-from nebenkostenfix.geld import NULL, summe, text as geld_text
+from nebenkostenfix.geld import NULL, dec, summe, text as geld_text
 from nebenkostenfix import pdf_stil
 from nebenkostenfix import pdf_uebersicht
 from nebenkostenfix import pdf_layout
@@ -58,6 +58,9 @@ class _Inhalt:
     #: Der Block beginnt auf einer frischen Seite: Der vorige endete mit
     #: einem Umbruch (Deckblatt, Übersicht) oder er ist der erste.
     seitenanfang: bool = False
+    #: Bei einer Nachberechnung: bisher, neu, Differenz und der Bezug aufs
+    #: Original; sonst None.
+    nachberechnung: dict | None = None
 
     def steht_danach(self, block: str, bezug: str) -> bool:
         """Ob ``bezug`` im Blatt hinter ``block`` steht."""
@@ -556,6 +559,17 @@ class PDFGenerator:
                         f"{geld_text(q.get('kosten'))}.")
                     elemente.append(Paragraph(
                         herkunft, self.styles['TableCell']))
+                # Rechnungen der eigenen Wohnung aus der Zeit eines anderen
+                # Mietverhaeltnisses: nur als Summe, ohne Nummer und Euro.
+                uebrige = co2_ausweis.get('uebrige_rechnungen')
+                if uebrige:
+                    anzahl_r = uebrige.get('anzahl') or 0
+                    elemente.append(Paragraph(
+                        "Weitere Rechnungen dieser Wohnung außerhalb dieses "
+                        f"Mietverhältnisses: {anzahl_r} "
+                        f"{'Rechnungen' if anzahl_r != 1 else 'Rechnung'}, "
+                        f"{self._deutsch(uebrige.get('emission_kg'), 1)} kg.",
+                        self.styles['TableCell']))
             else:
                 elemente.append(Paragraph(
                     "Der Ausweis nach § 7 CO2KostAufG fehlt "
@@ -688,7 +702,8 @@ class PDFGenerator:
 
     def generate(self, line_items, total_amount, prepaid_amount=NULL,
                  co2_ausweis=None, landlord_share=None, anschreiben=None,
-                 vorbehalt=None, ausweis_35a=None, layout=None):
+                 vorbehalt=None, ausweis_35a=None, layout=None,
+                 nachberechnung=None):
         """Die Abrechnungs-PDF: die eingeschalteten Blöcke des Layouts hintereinander.
 
         Jeder Block ist eine eigene Methode ``_block_<id>``, die ihre
@@ -704,6 +719,13 @@ class PDFGenerator:
         tolerant geladen: Unbekanntes fällt weg, Pflichtblöcke bleiben an.
         """
         layout = pdf_layout.laden(layout)
+        # Die Nachberechnung zieht vom neu berechneten Betrag ab, was das
+        # Original schon abgerechnet hat, und die danach eingegangenen
+        # Zahlungen (``prepaid_amount``) -- nicht die Vorauszahlungen, die
+        # das Original schon angerechnet hat.
+        abzug = prepaid_amount
+        if nachberechnung:
+            abzug = prepaid_amount + dec(nachberechnung['bisher'])
         buffer = BytesIO()
         doc = SimpleDocTemplate(buffer, pagesize=A4,
                                 rightMargin=56.7, leftMargin=56.7,
@@ -713,7 +735,7 @@ class PDFGenerator:
             line_items=line_items,
             total_amount=total_amount,
             prepaid_amount=prepaid_amount,
-            balance=total_amount - prepaid_amount,
+            balance=total_amount - abzug,
             co2_ausweis=co2_ausweis,
             landlord_share=landlord_share,
             anschreiben=anschreiben,
@@ -724,6 +746,7 @@ class PDFGenerator:
             vermieter_adresse=vermieter_anschrift(),
             girocode=layout['girocode'],
             folge=tuple(pdf_layout.aktive_bloecke(layout)),
+            nachberechnung=nachberechnung,
         )
         bloecke = self._bloecke()
         elements = []
@@ -774,6 +797,7 @@ class PDFGenerator:
             # Wahlweise steht der GiroCode direkt unter „Ihr Anteil“.
             girocode=(self._block_girocode(inhalt)
                       if inhalt.girocode == 'deckblatt' else ()),
+            nachberechnung=inhalt.nachberechnung,
         )
 
     def _block_uebersicht(self, inhalt):
@@ -797,6 +821,7 @@ class PDFGenerator:
             vermieter_anschrift=inhalt.vermieter_adresse,
             mieter_anschrift=self.tenant_anschrift,
             aufstellung_folgt=inhalt.steht_danach('uebersicht', 'kostenaufstellung'),
+            nachberechnung=inhalt.nachberechnung,
         )
 
     def _block_kostenaufstellung(self, inhalt):
@@ -820,8 +845,20 @@ class PDFGenerator:
         # („An: …") mit 40 pt Luft, und das Blatt sah aus wie ein eigenes
         # Dokument.
         saetze = pdf_stil.stile(self.stil)
-        elements.append(Paragraph('Aufstellung der Kosten', saetze['Titel']))
+        nach = inhalt.nachberechnung
+        elements.append(Paragraph(
+            'Nachberechnung – Aufstellung der Kosten' if nach
+            else 'Aufstellung der Kosten', saetze['Titel']))
         elements.append(Spacer(1, pdf_stil.M))
+        if nach:
+            erstellt = datetime.fromisoformat(nach['ursprung_erstellt']).strftime('%d.%m.%Y')
+            elements.append(Paragraph(escape(
+                f'Diese Nachberechnung ergänzt die Abrechnung vom {erstellt} für '
+                f'denselben Zeitraum. Sie rechnet nur die Kostenarten ab, die dort '
+                f'unter Vorbehalt standen: {", ".join(nach["kostenarten"])}. Die '
+                'Abrechnung vom ' + erstellt + ' bleibt im Übrigen unverändert.'),
+                self.styles['Fussnote']))
+            elements.append(Spacer(1, pdf_stil.M))
         elements.append(Paragraph(
             f"{escape(self.tenant_name)} · {escape(self.apartment_name)}",
             saetze['Titelzeile']))
@@ -1100,7 +1137,7 @@ class PDFGenerator:
         # Seite, abgeschnitten von der Rechnung, zu der sie gehoeren. Jetzt
         # sind sie ein eigener, rechtsbuendiger Block wie in der Vorlage:
         # unteilbar, und er folgt der Tabelle, statt in ihr zu stecken.
-        balance = total_amount - prepaid_amount
+        balance = inhalt.balance
         if balance > 0:
             saldo_wort, saldo_farbe = 'Nachzahlung des Mieters', self.stil.nachzahlung
         elif balance < 0:
@@ -1118,12 +1155,23 @@ class PDFGenerator:
         table.setStyle(TableStyle(table_style))
         elements.append(table)
         elements.append(Spacer(1, pdf_stil.M))
-        elements.append(KeepTogether(pdf_stil.summenblock([
-            ('Gesamtkosten der Periode', pdf_stil.geld(total_amount), False, None),
-            ('Abzüglich geleistete Vorauszahlungen',
-             '- ' + pdf_stil.geld(prepaid_amount), False, None),
-            (saldo_wort, pdf_stil.geld(abs(balance)), True, saldo_farbe),
-        ], self.stil, saetze, breite=320)))
+        if nach:
+            # Die Vorauszahlungen sind im Original angerechnet; abgezogen
+            # wird, was das Original für diese Kostenarten schon abrechnete,
+            # und was der Mieter erst danach gezahlt hat.
+            summen = [
+                (wort.rstrip(':'), betrag, fett, farbe) for wort, betrag, fett, farbe
+                in nachberechnung_summen(total_amount, nach, prepaid_amount)
+            ] + [(saldo_wort, pdf_stil.geld(abs(balance)), True, saldo_farbe)]
+        else:
+            summen = [
+                ('Gesamtkosten der Periode', pdf_stil.geld(total_amount), False, None),
+                ('Abzüglich geleistete Vorauszahlungen',
+                 '- ' + pdf_stil.geld(prepaid_amount), False, None),
+                (saldo_wort, pdf_stil.geld(abs(balance)), True, saldo_farbe),
+            ]
+        elements.append(KeepTogether(pdf_stil.summenblock(
+            summen, self.stil, saetze, breite=320)))
 
         # R-NUM-03: der Mieter soll die Tageszahl nachrechnen koennen, statt
         # sie glauben zu muessen. Die Erlaeuterung steht nur da, wo ueberhaupt

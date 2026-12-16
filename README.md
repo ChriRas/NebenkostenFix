@@ -442,7 +442,7 @@ von nkfix-mcp, nicht hierher.
 - Nach 5 Fehlversuchen für ein Konto (oder 20 von einer Adresse) ist die Anmeldung
   15 Minuten gesperrt.
 - Mit „Angemeldet bleiben“ bekommt die Desktop-App ein Gerätetoken statt eines Passworts. Es
-  wechselt bei jedem Start, die Datenbank kennt nur seinen Hash. Taucht ein altes Token wieder
+  wechselt bei jedem Start und etwa einmal am Tag, die Datenbank kennt nur seinen Hash. Taucht ein altes Token wieder
   auf, ist der Rechner abgemeldet. Die Liste steht unter Einstellungen → Konto → Angemeldete
   Geräte, nach 30 Tagen ohne Nutzung fällt ein Rechner heraus.
 - Schreibende Anfragen von fremden Seiten lehnt die Anwendung ab. Jede Antwort trägt eine

@@ -33,7 +33,7 @@ from nebenkostenfix import betrkv
 # Die einzige Stelle der Versionsnummer (x.y.z). Docker-Abbild, Windows-
 # Installer und GitHub-Release lesen sie von hier; jeder Merge nach main
 # braucht eine neue Nummer, sonst lehnt die CI den Pull Request ab.
-SOFTWARE_VERSION = '0.24.0'
+SOFTWARE_VERSION = '0.25.0'
 
 # Der Stand der rechtlichen Grundlage (BetrKV, HeizkostenV, CO2KostAufG),
 # gegen den die Rechenregeln geprüft sind. Wer eine Regel nach neuer
@@ -161,8 +161,22 @@ def mit_heutigen_namen(alt, neu):
     return alt
 
 
+# Schlüssel, die eine spätere Fassung dem Ergebnis hinzugefügt hat und die
+# nur wiederholen, was ein anderes Feld schon trägt. Ein Schnappschuss von
+# davor kennt sie nicht und rechnet trotzdem gleich. ``vorbehalt_kostenarten``
+# sind die IDs der Kostenarten, die ``vorbehalt`` beim Namen nennt.
+NACHGETRAGEN = frozenset({'vorbehalt_kostenarten'})
+
+
+def _ohne_nachgetragene(wert):
+    if isinstance(wert, Mapping):
+        return {k: v for k, v in wert.items() if k not in NACHGETRAGEN}
+    return wert
+
+
 def gleich_gerechnet(alt, neu):
     """Ob zwei Ergebnisse dieselben Zahlen tragen, gleich wie sie beschrieben sind."""
+    alt, neu = _ohne_nachgetragene(alt), _ohne_nachgetragene(neu)
     return _ohne_prosa(mit_heutigen_namen(alt, neu)) == _ohne_prosa(neu)
 
 

@@ -235,6 +235,38 @@ def test_einzug_im_juni_gleiche_stufe():
     assert ergebnis['co2']['kg_pro_qm'] == 19.0
     assert ergebnis['co2']['stufe'] == 3
     assert ergebnis['co2']['vermieter_anteil_euro'] == Decimal('6.00')
+    # Beleg-Datenschutz beim Mieterwechsel einer einzelnen Gasetagenheizung:
+    # Mit Nummer, kg und Euro steht nur die Rechnung des eigenen
+    # Mietfensters, die des Vormieters nur als Summe (Anzahl und kg).
+    assert [q['invoice_number'] for q in ergebnis['co2']['quellen']] == ['G-2']
+    assert ergebnis['co2']['kosten'] == Decimal('30.00')
+    assert ergebnis['co2']['uebrige_rechnungen'] == {
+        'anzahl': 1, 'emission_kg': 475.0}
+    assert 'G-1' not in repr(ergebnis['co2'])
+
+
+def test_auszug_im_juni_nennt_nur_eigene_rechnung():
+    """Der Vormieter derselben Wohnung sieht die Rechnung des Nachmieters
+    nur als Summe; die Einstufung bleibt auf dem ganzen Zeitraum."""
+    w = Wohnung(id=1, name='EG', qm=50.0)
+    vor = mieter(1, 1, einzug=date(2024, 1, 1), auszug=date(2025, 6, 1))
+    neu = mieter(2, 1, einzug=date(2025, 6, 1))
+    erste = gasrechnung(1, 1, kg='475', euro='30.00', betrag='600.00',
+                        ende=date(2025, 5, 31))
+    zweite = gasrechnung(2, 1, kg='475', euro='30.00', betrag='600.00',
+                         beginn=date(2025, 6, 1))
+    ergebnis = rechne(vorgang(
+        [w], [vor, neu], [erste], ich=vor, ende=date(2025, 5, 31),
+        abrechnungszeitraum=(BEGINN, ENDE),
+        rechnungen_des_zeitraums=(erste, zweite)))
+
+    assert ergebnis['co2']['kg_pro_qm'] == 19.0
+    assert ergebnis['co2']['stufe'] == 3
+    assert [q['invoice_number'] for q in ergebnis['co2']['quellen']] == ['G-1']
+    assert ergebnis['co2']['kosten'] == Decimal('30.00')
+    assert ergebnis['co2']['uebrige_rechnungen'] == {
+        'anzahl': 1, 'emission_kg': 475.0}
+    assert 'G-2' not in repr(ergebnis['co2'])
 
 
 def test_gemischtes_haus_laesst_den_anlagenweg_unveraendert():

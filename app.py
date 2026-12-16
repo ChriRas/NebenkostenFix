@@ -3608,6 +3608,177 @@ def _ueberlappung(tenant_id, s_date, e_date, category_ids):
     ).first()
 
 
+def _vorbehalt_kategorien(version):
+    """Die IDs der Kostenarten, die der Vorbehalt einer Version nennt.
+
+    Seit der Rechenkern sie im Ergebnis ablegt (``vorbehalt_kostenarten``),
+    gelten diese IDs. Ein aelteres Ergebnis nennt die Kostenarten nur im
+    Satz (``abdeckungs_vorbehalt``: „Name (Luecke)“, getrennt durch „; “,
+    nach „: “ eingeleitet). Dann wird mit den Namen abgeglichen, die der
+    Schnappschuss derselben Version traegt -- nicht mit den heutigen, die
+    sich seither geaendert haben koennen. Nur an dieser Stelle im Satz, damit
+    „Strom“ nicht in „Allgemeinstrom“ gefunden wird.
+    """
+    if version is None:
+        return []
+    ergebnis = version.ergebnis or {}
+    vorbehalt = ergebnis.get('vorbehalt')
+    if not vorbehalt:
+        return []
+    ids = ergebnis.get('vorbehalt_kostenarten')
+    if ids:
+        return sorted(ids)
+    namen = {}
+    for rechnung in (version.eingangsdaten or {}).get('rechnungen') or ():
+        kategorie = rechnung.get('kategorie') or {}
+        if kategorie.get('name') and kategorie.get('id') is not None:
+            namen.setdefault(kategorie['name'], kategorie['id'])
+    return sorted({kid for name, kid in namen.items()
+                   if f': {name} (' in vorbehalt or f'; {name} (' in vorbehalt})
+
+
+def _nachberechnung_ursprung(tenant_id, ursprung_id):
+    """Die Abrechnung, zu der nachberechnet wird, und ihre Vorbehalts-Kostenarten.
+
+    Liefert ``(ursprung, kategorien, None)`` oder ``(None, None, antwort)``.
+    Nachberechnet wird nur eine festgeschriebene Abrechnung (mit Version)
+    desselben Mieters, die einen Vorbehalt traegt, und nur einmal.
+    """
+    ursprung = db.session.get(TenantBillingReport, ursprung_id)
+    if ursprung is None or ursprung.tenant_id != tenant_id:
+        return None, None, (jsonify({'error': 'Die Abrechnung, zu der '
+                                     'nachberechnet werden soll, gibt es nicht.'}), 404)
+    if ursprung.art != 'abrechnung':
+        return None, None, (jsonify({'error': 'Zu einer Nachberechnung gibt es '
+                                     'keine weitere; sie trägt keinen Vorbehalt.'}), 400)
+    kategorien = _vorbehalt_kategorien(ursprung.aktuelle_version)
+    if not kategorien:
+        return None, None, (jsonify({'error': 'Diese Abrechnung trägt keinen '
+                                     'Vorbehalt, zu dem nachberechnet werden könnte.'}), 400)
+    if TenantBillingReport.query.filter_by(ursprung_id=ursprung.id).first():
+        return None, None, (jsonify({'error': 'Zu dieser Abrechnung gibt es schon '
+                                     'eine Nachberechnung; eine zweite überschneidet sich '
+                                     'mit ihr.'}), 400)
+    return ursprung, kategorien, None
+
+
+def _rechne_nachberechnung(engine, ursprung, kategorien):
+    """Rechnet die Nachberechnung: bisher, neu, Differenz, Saldo.
+
+    Liefert ``(bill_data, None)`` oder ``(None, antwort)``.
+
+    ``neu`` rechnet die Kostenarten aus dem Vorbehalt mit allen Rechnungen
+    des Zeitraums, ``bisher`` dieselben Kostenarten auf demselben Weg, aber
+    nur mit den Rechnungen, die der Schnappschuss des Originals kennt. So
+    entstehen beide Zahlen gleich, auch ueber eine Heizungsanlage, deren
+    Zeile „Heizkosten (Anlage)“ heisst und keinen Kostenartnamen traegt.
+
+    Die Vorauszahlungen, die das Original angerechnet hat, zaehlen hier
+    nicht noch einmal. Was danach fuer den Zeitraum eingegangen ist, steht
+    in ``vorgang.zahlungen``; der Schnappschuss der Nachberechnung haelt es
+    als angerechnet fest, also wird es hier abgezogen und ausgewiesen.
+
+    Erstattungsantraege nach § 6 Abs. 2 CO2KostAufG verrechnet die naechste
+    Abrechnung, nicht die Nachberechnung einer alten.
+
+    Fehlt fuer eine Kostenart aus dem Vorbehalt noch immer eine Rechnung,
+    gibt es 400: Die Nachberechnung truege wieder einen Vorbehalt, und eine
+    zweite gibt es nicht.
+    """
+    from dataclasses import replace as ersetze
+    from nebenkostenfix.rechenkern import (abdeckungsluecken, euro_text, rechne,
+                                           rechnungen_im_umfang)
+
+    version = ursprung.aktuelle_version
+    vorgang = ersetze(engine.vorgang, co2_erstattungen=())
+    engine.vorgang = vorgang
+
+    offen = [e for e in abdeckungsluecken(vorgang, rechnungen_im_umfang(vorgang))
+             if e['kategorie_id'] in kategorien]
+    if offen:
+        arten = '; '.join(
+            f"{e['kategorie']} ("
+            + ', '.join(f'{a:%d.%m.%Y}–{b:%d.%m.%Y}' for a, b in e['luecken'])
+            + ')' for e in offen)
+        return None, (jsonify({'error':
+            f'Für die Nachberechnung fehlen noch Rechnungen: {arten}. Zu jeder '
+            'Abrechnung gibt es nur eine Nachberechnung. Legen Sie sie an, '
+            'sobald alle Rechnungen des Zeitraums erfasst sind.'}), 400)
+
+    bill_data = engine.calculate_bill()
+
+    alte_ids = {r.get('id') for r in (version.eingangsdaten or {}).get('rechnungen') or ()}
+
+    def nur_alte(rechnungen):
+        return tuple(r for r in rechnungen if r.id in alte_ids)
+
+    alt_vorgang = ersetze(
+        vorgang, rechnungen=nur_alte(vorgang.rechnungen),
+        rechnungen_des_zeitraums=(None if vorgang.rechnungen_des_zeitraums is None
+                                  else nur_alte(vorgang.rechnungen_des_zeitraums)),
+        zahlungen=(), zahlungen_anderswo=(), zahlungen_entfallen=(),
+        zahlungen_mehrfach=(), zahlungen_auch_spaeter=())
+    bisher_daten = rechne(alt_vorgang)
+
+    bisher = runde(Decimal(str(bisher_daten['total_amount'])))
+    neu = runde(Decimal(str(bill_data['total_amount'])))
+    differenz = neu - bisher
+    nachtraeglich = runde(Decimal(str(bill_data['prepaid_amount'])))
+    bill_data['balance'] = differenz - nachtraeglich
+
+    # Hat sich seit dem Original etwas an den Stammdaten oder an den alten
+    # Rechnungen geaendert, ergeben dieselben Rechnungen heute einen anderen
+    # Betrag. Abgezogen wird der heutige -- sonst steckte die Aenderung als
+    # Korrektur des Originals in der Nachberechnung --, aber der Vermieter
+    # erfaehrt es.
+    zeilen = {z['category'] for z in bisher_daten['line_items']}
+    im_original = runde(sum(
+        (Decimal(str(z.get('tenant_cost') or 0))
+         for z in (version.ergebnis or {}).get('line_items', [])
+         if z.get('category') in zeilen), NULL))
+    erstellt = ursprung.created_at
+    if im_original != bisher:
+        bill_data['warnings'].append(
+            f'Die Abrechnung vom {erstellt:%d.%m.%Y} weist für diese Kostenarten '
+            f'{euro_text(im_original)} aus; ihre damaligen Rechnungen ergeben mit '
+            f'den heutigen Daten {euro_text(bisher)}. Abgezogen wird '
+            f'{euro_text(bisher)}, damit nur die nachgereichten Rechnungen zählen. '
+            'Prüfen Sie, ob sich seither Flächen, Kostenprofile oder Rechnungen '
+            'geändert haben.')
+    if nachtraeglich:
+        bill_data['warnings'].append(
+            f'Nach der Abrechnung vom {erstellt:%d.%m.%Y} sind für diesen Zeitraum '
+            f'noch {euro_text(nachtraeglich)} Vorauszahlungen eingegangen. Die '
+            'Nachberechnung rechnet sie an und weist sie aus.')
+
+    namen = {k.id: k.name for k in CostCategory.query.filter(
+        CostCategory.id.in_(kategorien))}
+    bill_data['nachberechnung'] = {
+        'ursprung_id': ursprung.id,
+        'ursprung_erstellt': erstellt.isoformat(),
+        'kostenarten': [namen.get(kid, str(kid)) for kid in kategorien],
+        'kostenarten_ids': list(kategorien),
+        'bisher': bisher,
+        'neu': neu,
+        'differenz': differenz,
+        'nachtraegliche_zahlungen': nachtraeglich,
+        # Die Posten von „bisher“: Der Mehrjahresblick zaehlt die
+        # Nachberechnung nur mit dem, was sie zum Original hinzufuegt.
+        'bisher_posten': [{'category': z['category'], 'tenant_cost': z['tenant_cost']}
+                          for z in bisher_daten['line_items']],
+    }
+    return bill_data, None
+
+
+def _sperrende_befunde(bill_data):
+    """Die Warnungen mit E-Kennung (``E-CO2-AUSWEIS-FEHLT`` …) einer Rechnung.
+
+    Ein grosses ``E-`` markiert, was eine Abrechnung ungueltig macht (co2.py).
+    """
+    return [w for w in bill_data.get('warnings') or ()
+            if isinstance(w, str) and w.startswith('E-')]
+
+
 def _pruefkachel(kategorie, art, status, blocking, message):
     """Eine Kachel in der Form der Rechenkern-Vorpruefung.
 
@@ -3737,12 +3908,29 @@ def generate_bill():
         
     end_date = e_date.strftime('%Y-%m-%d')
 
-    if _ueberlappung(tenant_id, s_date, e_date, category_ids):
+    # Die Nachberechnung uebernimmt Zeitraum und Kostenarten aus dem
+    # Vorbehalt ihrer Ursprungsabrechnung; die Ueberschneidung mit genau
+    # dieser ist gewollt. Jede andere Anfrage prueft wie bisher.
+    ursprung = None
+    nach_zu = eingabe.ganzzahl('nachberechnung_zu')
+    if nach_zu is not None:
+        ursprung, kategorien, fehler = _nachberechnung_ursprung(tenant_id, nach_zu)
+        if fehler:
+            return fehler
+        s_date, e_date = ursprung.start_date, ursprung.end_date
+        start_date, end_date = s_date.isoformat(), e_date.isoformat()
+        category_ids = list(kategorien)
+    elif _ueberlappung(tenant_id, s_date, e_date, category_ids):
         return jsonify({'error': f'Abrechnung überschneidet sich mit existierendem Zeitraum.'}), 400
-        
+
     engine = BillingEngine(tenant_id, start_date, end_date, category_ids)
     try:
-        bill_data = engine.calculate_bill()
+        if ursprung is not None:
+            bill_data, fehler = _rechne_nachberechnung(engine, ursprung, kategorien)
+            if fehler:
+                return fehler
+        else:
+            bill_data = engine.calculate_bill()
     except BillingDataError as e:
         # Fehlende Stammdaten sind ein Eingabefehler des Vermieters, kein
         # Serverfehler. 400 mit deutschem Klartext statt 500 (NK-027).
@@ -3775,8 +3963,11 @@ def generate_bill():
         ausgezogen=anschriften.ist_ausgezogen(mieter.move_out_date, date.today()))
     if zustellung:
         bill_data['warnings'].append(zustellung)
-    bill_data['vorauszahlung'] = _vorauszahlung_vorschlag(
-        db.session.get(Tenant, tenant_id), bill_data, category_ids)
+    # Die Nachberechnung rechnet nur einen Teil der Kosten; ein Vorschlag zur
+    # Vorauszahlung daraus waere zu niedrig.
+    bill_data['vorauszahlung'] = None if ursprung is not None else (
+        _vorauszahlung_vorschlag(db.session.get(Tenant, tenant_id), bill_data,
+                                 category_ids))
 
     return jsonify(bill_data), 200
 
@@ -3806,22 +3997,39 @@ def finalize_bill():
             datetime.today().date().isoformat())
     
     is_detailed = eingabe.wahrheit('detailed')
-    
+
+    # Die Nachberechnung ist eine eigene Abrechnung neben ihrem Original: Sie
+    # sucht keinen bestehenden Bericht fuer eine zweite Fassung, und das
+    # Original wird nicht angefasst.
+    ursprung = None
+    nach_zu = eingabe.ganzzahl('nachberechnung_zu')
+    if nach_zu is not None:
+        ursprung, kategorien, fehler = _nachberechnung_ursprung(tenant_id, nach_zu)
+        if fehler:
+            return fehler
+        s_date, e_date = ursprung.start_date, ursprung.end_date
+        start_date, end_date = s_date.isoformat(), e_date.isoformat()
+        category_ids = list(kategorien)
+        stand = frist_status(e_date)
+
     # --- Dual-PDF overlap logic ---
-    # Find existing report for the same tenant + period
+    # Find existing report for the same tenant + period. Eine Nachberechnung
+    # ist nie der Bericht, dem eine zweite Fassung der Abrechnung angehoert.
     existing_report = None
-    if category_ids:
+    if ursprung is None and category_ids:
         overlapping_cat = BillingReportCategory.query.join(TenantBillingReport).filter(
             TenantBillingReport.tenant_id == tenant_id,
+            TenantBillingReport.art == 'abrechnung',
             BillingReportCategory.category_id.in_(category_ids),
             BillingReportCategory.start_date <= e_date,
             BillingReportCategory.end_date >= s_date
         ).first()
         if overlapping_cat:
             existing_report = overlapping_cat.report
-    else:
+    elif ursprung is None:
         existing_report = TenantBillingReport.query.filter(
             TenantBillingReport.tenant_id == tenant_id,
+            TenantBillingReport.art == 'abrechnung',
             TenantBillingReport.start_date <= e_date,
             TenantBillingReport.end_date >= s_date
         ).first()
@@ -3853,9 +4061,24 @@ def finalize_bill():
     engine = BillingEngine(tenant_id, start_date, end_date, category_ids,
                            existing_report.id if existing_report is not None else None)
     try:
-        bill_data = engine.calculate_bill()
+        if ursprung is not None:
+            bill_data, fehler = _rechne_nachberechnung(engine, ursprung, kategorien)
+            if fehler:
+                return fehler
+        else:
+            bill_data = engine.calculate_bill()
     except BillingDataError as e:
         return jsonify({'error': str(e)}), 400
+
+    # Eine Nachberechnung ist die endgueltige Fassung der Kostenarten aus dem
+    # Vorbehalt. Traegt sie einen E-Befund (etwa E-CO2-AUSWEIS-FEHLT), waere
+    # sie es nicht -- und eine zweite gibt es nicht. Also erst festschreiben,
+    # wenn der Befund behoben ist.
+    if ursprung is not None:
+        sperrend = _sperrende_befunde(bill_data)
+        if sperrend:
+            return jsonify({'error': 'Die Nachberechnung kann so nicht festgeschrieben '
+                            'werden: ' + ' '.join(sperrend)}), 400
 
     # Die zweite Fassung ist dieselbe Abrechnung, kein neuer Lauf (R-DOC-02):
     # sie darf nur entstehen, wenn sie dieselben Zahlen trägt wie die gültige
@@ -3897,8 +4120,11 @@ def finalize_bill():
     # Vermieter bekam "PDF Error: list index out of range" zu lesen.
     # NK-064: das Anschreiben des Objekts (oder der Vorgabetext) spricht
     # auf dem Deckblatt, mit den Zahlen aus diesem Ergebnis.
-    anschreiben_text = _anschreiben_fuer(mieter, bill_data, vorauszahlung=(
-        _vorauszahlung_vorschlag(mieter, bill_data, category_ids)))
+    # Die Vorlage spricht von der Abrechnung und ihren Vorauszahlungen; die
+    # Nachberechnung hat ihren eigenen Brief (pdf_cover_page).
+    anschreiben_text = None if ursprung is not None else _anschreiben_fuer(
+        mieter, bill_data,
+        vorauszahlung=_vorauszahlung_vorschlag(mieter, bill_data, category_ids))
     # Das Layout: für eine neue Abrechnung das aus den Einstellungen
     # (Standard ohne Wahl). Die zweite Fassung einer bestehenden nimmt das
     # aus dem Schnappschuss ihrer gültigen Version -- sonst sähen die beiden
@@ -3919,6 +4145,7 @@ def finalize_bill():
         vorbehalt=bill_data.get('vorbehalt'),
         ausweis_35a=bill_data.get('ausweis_35a'),
         layout=layout,
+        nachberechnung=bill_data.get('nachberechnung'),
     )
 
     # Save to NAS with type-specific filename
@@ -3927,6 +4154,8 @@ def finalize_bill():
     start_fmt = datetime.fromisoformat(bill_data['start_date']).strftime('%Y%m%d')
     end_fmt = datetime.fromisoformat(bill_data['end_date']).strftime('%Y%m%d')
     suffix = "_Detailliert" if is_detailed else "_Einfach"
+    if ursprung is not None:
+        suffix = "_Nachberechnung" + suffix
     filename = f"Nebenkostenabrechnung_{tenant.name.replace(' ', '_')}_{start_fmt}-{end_fmt}{suffix}.pdf"
     
     class DummyFile:
@@ -3958,7 +4187,9 @@ def finalize_bill():
             # zugestellt wird. Das Zustelldatum traegt der Vermieter nach.
             frist_ende=stand['frist_ende'],
             document_path=pdf_path if not is_detailed else None,
-            document_path_detailed=pdf_path if is_detailed else None
+            document_path_detailed=pdf_path if is_detailed else None,
+            art='nachberechnung' if ursprung is not None else 'abrechnung',
+            ursprung_id=ursprung.id if ursprung is not None else None,
         )
         db.session.add(report)
         db.session.flush() # to get report.id
@@ -3990,7 +4221,9 @@ def finalize_bill():
         # Stammdaten ändern. Die Detailroute liefert ab hier den Schnappschuss.
         # § 6 Abs. 2 CO2KostAufG: jeder Erstattungsantrag wird genau einmal
         # verrechnet -- in dieser Abrechnung, in keiner spaeteren mehr.
-        for zeile in bill_data['line_items']:
+        # Nur eine Abrechnung verrechnet; die Nachberechnung traegt keine
+        # Gutschrift (_rechne_nachberechnung), hier doppelt abgesichert.
+        for zeile in bill_data['line_items'] if report.art == 'abrechnung' else ():
             if zeile.get('co2_erstattung'):
                 antrag = db.session.get(CO2Erstattungsantrag, zeile['co2_erstattung']['id'])
                 if antrag is not None and antrag.verrechnet_in_id is None:
@@ -4356,6 +4589,7 @@ def get_all_billing_reports():
     reports = (TenantBillingReport.query.join(Tenant)
                .filter(Tenant.gesperrt_bis.is_(None))
                .order_by(TenantBillingReport.created_at.desc()).all())
+    nachberechnete = {r.ursprung_id for r in reports if r.ursprung_id}
     res = []
     for r in reports:
         res.append({
@@ -4374,9 +4608,20 @@ def get_all_billing_reports():
             'veraltet': _regelstand_veraltet(r),
             'regelstand_aenderungen': _regelstand_aenderungen(r),
             'zugestellt_am': r.zugestellt_am.isoformat() if r.zugestellt_am else None,
+            'art': r.art,
+            'ursprung_id': r.ursprung_id,
+            'nachberechnung_moeglich': _nachberechnung_moeglich(r, nachberechnete),
             **_zahlungsstand(r),
         })
     return jsonify(res)
+
+
+def _nachberechnung_moeglich(report, nachberechnete):
+    """Ob die Historie den Knopf „Nachberechnung anlegen“ zeigt: eine
+    festgeschriebene Abrechnung mit Vorbehalt, zu der es noch keine gibt."""
+    if report.art != 'abrechnung' or report.id in nachberechnete:
+        return False
+    return bool(_vorbehalt_kategorien(report.aktuelle_version))
 
 @app.route('/api/tenants/<int:id>/billing_reports', methods=['GET'])
 def get_tenant_billing_reports(id):
@@ -4389,13 +4634,21 @@ def get_tenant_billing_reports(id):
             'end_date': r.end_date.isoformat(),
             'created_at': zeit.als_ortszeit(r.created_at),
             'document_path': r.document_path,
-            'document_path_detailed': r.document_path_detailed
+            'document_path_detailed': r.document_path_detailed,
+            # Die Zahlungsauswahl unterscheidet Abrechnung und
+            # Nachberechnung desselben Zeitraums.
+            'art': r.art,
         })
     return jsonify(res)
 
 @app.route('/api/billing/reports/<int:id>', methods=['DELETE'])
 def delete_billing_report(id):
     report = TenantBillingReport.query.get_or_404(id)
+    # Die Nachberechnung verweist auf ihr Original; ohne es stuende sie
+    # ohne Bezug da. Erst sie loeschen, dann das Original.
+    if TenantBillingReport.query.filter_by(ursprung_id=report.id).first():
+        return jsonify({'error': 'Zu dieser Abrechnung gibt es eine '
+                        'Nachberechnung. Löschen Sie zuerst die Nachberechnung.'}), 409
     if report.document_path:
         nas_handler.delete_file(report.document_path)
     if report.document_path_detailed:
@@ -4601,9 +4854,12 @@ def get_billing_report_details(id):
             # NK-226: gerechnet ab der Erstellung, nicht ab heute -- so
             # bleibt der Vorschlag derselbe, den das Anschreiben nannte.
             'tenant_id': report.tenant_id,
-            'vorauszahlung': _vorauszahlung_vorschlag(
-                report.tenant, version.ergebnis, _auswahl(report),
-                version.erstellt_am),
+            # Eine Nachberechnung rechnet nur einen Teil der Kosten; ein
+            # Vorschlag zur Vorauszahlung daraus waere zu niedrig.
+            'vorauszahlung': None if report.art == 'nachberechnung' else (
+                _vorauszahlung_vorschlag(
+                    report.tenant, version.ergebnis, _auswahl(report),
+                    version.erstellt_am)),
             'versionen': [
                 {'nummer': v.nummer,
                  'erstellt_am': v.erstellt_am.isoformat() if v.erstellt_am else None,
@@ -4916,6 +5172,44 @@ def _je_kostenart(ergebnis) -> dict:
     return summen
 
 
+def _korrektur_gesperrt(report):
+    """Was eine Korrektur samt Vorschau sperrt: die 409-Antwort, sonst ``None``.
+
+    Beide Routen fragen das vor jedem anderen Schritt, also bevor
+    ``_neu_gerechnet`` rechnet. Die Vorschau soll keine Korrektur vorschlagen,
+    die danach scheitert.
+
+    Ein gesperrtes Mietverhaeltnis (``gesperrt_bis`` gesetzt) ist geloescht
+    und nur noch zur Aufbewahrung gespeichert (NK-153, D-89). Eine
+    neue Version stuende samt neuer PDFs mit dem Mieternamen im Belegordner,
+    sichtbar in keiner Liste (R-DSGVO-02). ``gesperrt_bis`` wurde beim
+    Loeschen aus den alten Belegen berechnet; ``abgelaufene_loeschen``
+    haette die neue Version also vor Ablauf ihrer eigenen
+    Aufbewahrungsfrist mit geloescht (§ 147 AO). Auch ``regelstand_geprueft``
+    bleibt dann stehen. Gleichlauf mit ``_abrechnungsauftrag`` und
+    add_payment; 409 wie die anderen Sperren hier.
+
+    Die Korrektur rechnet die ganze Abrechnung neu -- neben einer
+    Nachberechnung stuenden die nachgereichten Kosten dann doppelt da, und
+    die Nachberechnung selbst rechnet nur einen Teil. Beides sperrt sie,
+    mit einer Antwort statt stiller Doppelung."""
+    mieter = report.tenant
+    if mieter is not None and mieter.gesperrt_bis is not None:
+        return jsonify({'error': 'Dieses Mietverhältnis ist gelöscht und nur '
+                        'noch zur Aufbewahrung bis '
+                        f'{mieter.gesperrt_bis:%d.%m.%Y} gesperrt gespeichert. '
+                        'Eine Korrektur lässt sich dafür nicht mehr anlegen.'}), 409
+    if report.art == 'nachberechnung':
+        return jsonify({'error': 'Eine Nachberechnung lässt sich nicht '
+                        'korrigieren. Löschen Sie sie und legen Sie sie neu an.'}), 409
+    if TenantBillingReport.query.filter_by(ursprung_id=report.id).first():
+        return jsonify({'error': 'Zu dieser Abrechnung gibt es eine '
+                        'Nachberechnung; eine Korrektur würde die nachgereichten '
+                        'Kosten doppelt abrechnen. Löschen Sie zuerst die '
+                        'Nachberechnung.'}), 409
+    return None
+
+
 @app.route('/api/billing/reports/<int:id>/korrektur/vorschau', methods=['GET'])
 def korrektur_vorschau(id):
     """NK-217 (F2): was eine Korrektur aendern wuerde, ohne sie anzulegen.
@@ -4926,6 +5220,9 @@ def korrektur_vorschau(id):
     keinen festgehaltenen alten Wert; ``alt`` ist dann null.
     """
     report = TenantBillingReport.query.get_or_404(id)
+    gesperrt = _korrektur_gesperrt(report)
+    if gesperrt:
+        return gesperrt
     try:
         neu = json_sicher(_neu_gerechnet(report)[1])
     except BillingDataError as e:
@@ -4982,11 +5279,14 @@ def korrigiere_billing_report(id):
     sonst stuende der Hinweis darauf fuer immer da.
     """
     report = TenantBillingReport.query.get_or_404(id)
+    gesperrt = _korrektur_gesperrt(report)
+    if gesperrt:
+        return gesperrt
     try:
         engine, bill_data = _neu_gerechnet(report)
     except BillingDataError as e:
         return jsonify({'error': str(e)}), 400
-    
+
     ersetzt = report.aktuelle_version
     neue_ergebnis = json_sicher(bill_data)
     if ersetzt is not None and gleich_gerechnet(ersetzt.ergebnis, neue_ergebnis):
@@ -5817,19 +6117,35 @@ def _mehrjahresblick(wohnung):
 
     berichte = (TenantBillingReport.query.join(Tenant)
                 .filter(Tenant.apartment_id == wohnung.id).all())
-    abrechnungen = []
+    # Eine Nachberechnung ist kein weiteres Jahr und keine zweite Abrechnung
+    # derselben Tage: Sie fuegt ihrem Original nur hinzu, was sie neu
+    # berechnet, abzueglich dessen, was das Original dafuer schon hatte --
+    # und die Zahlungen, die erst sie angerechnet hat.
+    berichte.sort(key=lambda r: r.art != 'abrechnung')
+    abrechnungen = {}
     for report in berichte:
         try:
             ergebnis, version = _bericht_ergebnis(report)
         except BillingDataError:
             continue  # Altbestand, der sich heute nicht mehr rechnen lässt
+        kosten = [(z['category'], z['tenant_cost']) for z in ergebnis.get('line_items', [])]
+        nach = ergebnis.get('nachberechnung')
+        if report.art == 'nachberechnung':
+            original = abrechnungen.get(report.ursprung_id)
+            if original is None or not nach:
+                continue
+            original[3].extend(kosten)
+            original[3].extend((p['category'], -Decimal(str(p['tenant_cost'])))
+                               for p in nach.get('bisher_posten') or ())
+            original[4] = (Decimal(str(original[4] or 0))
+                           + Decimal(str(ergebnis.get('prepaid_amount') or 0)))
+            continue
         qm = ((version.eingangsdaten or {}).get('wohnung', {}).get('qm')
               if version is not None else wohnung.sqm)
-        kosten = [(z['category'], z['tenant_cost']) for z in ergebnis.get('line_items', [])]
-        abrechnungen.append((report.start_date, report.end_date, qm, kosten,
-                             ergebnis.get('prepaid_amount')))
+        abrechnungen[report.id] = [report.start_date, report.end_date, qm, kosten,
+                                   ergebnis.get('prepaid_amount')]
     monat, tag, _ = jahresbeginn(wohnung.property)
-    return mehrjahresblick.verlauf(abrechnungen, monat, tag)
+    return mehrjahresblick.verlauf([tuple(a) for a in abrechnungen.values()], monat, tag)
 
 @app.route('/api/analytics/data-quality/<int:property_id>', methods=['GET'])
 def analytics_data_quality(property_id):

@@ -25,15 +25,14 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.24.0: CO2-Erstattung an Mieter mit eigenem Energievertrag, CO2-Ausweis für Gasetagenheizungen und das Feld „Fernablesbar“ am Zähler, dazu Korrekturen bei mehreren Zählern einer Wohnung und bei Teilabrechnungen. Häuser ohne Heizungsanlage mit Heizrechnungen an Wohnungen brauchen nach dem Update CO2-Angaben oder eine Heizungsanlage.
+Version 0.25.0: Nachberechnung zu einer Abrechnung unter Vorbehalt, dazu Korrekturen am CO2-Ausweis von Gasetagenheizungen und beim Import von Zählerständen. Die Datenbank wandert beim ersten Start, Ihre gespeicherten Abrechnungen bleiben unverändert.
 
-- Neu: CO2-Erstattungsanträge am Mietverhältnis; Ihr Anteil wird in der nächsten Abrechnung einmal gutgeschrieben.
-- Neu: CO2-Ausweis für Wohnungen mit eigener Gastherme, deren Gas der Vermieter einkauft.
-- Neu: Feld „Fernablesbar“ an Wärme- und Warmwasserzählern und Heizkostenverteilern mit Hinweis auf die 3-%-Kürzung ab 2027.
-- Neu: Nachfrage, ob ein Gaszähler in m³ zählt; der Vermieteranteil im PDF lässt sich ausschalten.
-- Behoben: Mehrere Zähler derselben Kostenart in einer Wohnung zählen zusammen.
-- Behoben: Teilabrechnungen rechnen jede Vorauszahlung nur einmal an.
-- Behoben: Ein neues Passwort beendet die anderen Sitzungen des Kontos.
+- Neu: Nachberechnung, wenn zu einer festgesetzten Abrechnung Rechnungen nachgereicht werden; die ursprüngliche Abrechnung bleibt, wie sie ist.
+- Neu: Mit „Angemeldet bleiben“ bleibt die App am Server auch nach einer Pause angemeldet.
+- Behoben: Der CO2-Ausweis nennt beim Mieterwechsel nur die Gasrechnungen der eigenen Mietzeit.
+- Behoben: Teilabrechnungen ohne Heizkosten scheitern nicht mehr an fehlenden CO2-Angaben.
+- Behoben: Der Zählerstand-Import hängt Stände bei doppelten Zählernummern nicht mehr still an den ersten Zähler.
+- Behoben: Abrechnungen gelöschter Mietverhältnisse lassen sich nicht mehr korrigieren.
 
 ## Produktmerkmale
 

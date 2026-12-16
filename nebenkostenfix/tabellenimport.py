@@ -818,13 +818,37 @@ def _zeile_zahlungen(z, zu, felder, aufl, hinweise):
     aufl.angelegt['zahlungen'] += 1
 
 
+def _zaehler_am_tag(zaehler, datum, nummer, haus):
+    """Der Zähler zur Nummer, der am ``datum`` eingebaut ist.
+
+    Die App verlangt keine eindeutigen Nummern je Haus, und ein getauschter
+    Zähler darf seine Nummer behalten (NK-258). Bei mehreren Treffern bleibt
+    nur der Zähler, an dessen Kette das Datum passt: ein Stand nach dem Wechsel
+    geht an den neuen, einer davor an den alten. Passen mehrere (zwei Wohnungen
+    mit gleicher Nummer, der Wechseltag selbst), wird nicht geraten. Passt
+    keiner, bleibt der erste, und seine Kettenabsage gilt wie bisher.
+    """
+    from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
+    if len(zaehler) == 1:
+        return zaehler[0]
+    eingebaut = [m for m in zaehler if ausserhalb_der_kette(m, datum) is None]
+    if len(eingebaut) > 1:
+        orte = list(dict.fromkeys(m.apartment.name if m.apartment else 'Hauszähler'
+                                  for m in eingebaut))
+        raise ZeilenFehler(
+            f'Zählernummer: „{nummer}“ gibt es in „{haus.name}“ mehrfach '
+            f'({", ".join(orte)}). Bitte geben Sie diesen Stand von Hand am richtigen '
+            'Zähler ein oder vergeben Sie eindeutige Nummern.')
+    return eingebaut[0] if eingebaut else zaehler[0]
+
+
 def _zeile_zaehlerstaende(z, zu, felder, aufl, hinweise):
     from nebenkostenfix.heizung import ABLESUNG, ZWISCHENABLESUNG
     from nebenkostenfix.models import Meter, MeterReading, db
     from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
     haus = aufl.haus(_pflicht_text(z, zu, felder['immobilie'], 100))
     nummer = _pflicht_text(z, zu, felder['zaehlernummer'], 100)
-    zaehler = [m for m in Meter.query.filter_by(property_id=haus.id).all()
+    zaehler = [m for m in Meter.query.filter_by(property_id=haus.id).order_by(Meter.id).all()
                if normiert(m.meter_number) == normiert(nummer)]
     if not zaehler:
         raise ZeilenFehler(f'Zählernummer: „{nummer}“ gibt es in „{haus.name}“ nicht.')
@@ -840,17 +864,18 @@ def _zeile_zaehlerstaende(z, zu, felder, aufl, hinweise):
         raise ZeilenFehler(f"{felder['stand_nt'].titel}: ein Zählerstand kann nicht negativ sein.")
     if datum > zeit.als_ortsdatum(zeit.jetzt_utc()):
         raise ZeilenFehler(f"{felder['datum'].titel}: das Datum liegt in der Zukunft.")
-    if stand_nt is not None and not zaehler[0].has_dual_tariff:
+    gewaehlt = _zaehler_am_tag(zaehler, datum, nummer, haus)
+    if stand_nt is not None and not gewaehlt.has_dual_tariff:
         raise ZeilenFehler('Stand Niedertarif: der Zähler hat nur einen Tarif.')
-    if stand_nt is None and zaehler[0].has_dual_tariff:
+    if stand_nt is None and gewaehlt.has_dual_tariff:
         raise ZeilenFehler('Stand Niedertarif: der Zähler hat zwei Tarife, der NT-Stand fehlt.')
-    absage = ausserhalb_der_kette(zaehler[0], datum)
+    absage = ausserhalb_der_kette(gewaehlt, datum)
     if absage:
         raise ZeilenFehler(f'Ablesedatum: {absage}')
-    if any(r.reading_date == datum for r in zaehler[0].readings):
+    if any(r.reading_date == datum for r in gewaehlt.readings):
         raise ZeilenFehler(f'Ablesedatum: für {datum:%d.%m.%Y} gibt es schon einen Stand.')
     zwischen = als_wahrheit(_wert(z, zu, 'zwischenablesung'), felder['zwischenablesung'].titel)
-    db.session.add(MeterReading(meter_id=zaehler[0].id, reading_date=datum, value=stand,
+    db.session.add(MeterReading(meter_id=gewaehlt.id, reading_date=datum, value=stand,
                                 value_nt=stand_nt,
                                 ablesungsart=ZWISCHENABLESUNG if zwischen else ABLESUNG))
     db.session.flush()

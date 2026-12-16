@@ -5,12 +5,12 @@ pywebview==6.2.1; sys_platform == "win32" or sys_platform == "darwin"
 pyinstaller==6.22.3; sys_platform == "win32" or sys_platform == "darwin"
 # pywebview verlangt unter macOS pyobjc nur mit >=9.0. Gepinnt, damit jedes DMG
 # dieselben Pakete enthält und die Lizenztexte in nebenkostenfix/lizenzen/ passen.
-pyobjc-core==13.0; sys_platform == "darwin"
-pyobjc-framework-Cocoa==13.0; sys_platform == "darwin"
-pyobjc-framework-Quartz==13.0; sys_platform == "darwin"
-pyobjc-framework-WebKit==13.0; sys_platform == "darwin"
-pyobjc-framework-Security==13.0; sys_platform == "darwin"
-pyobjc-framework-UniformTypeIdentifiers==13.0; sys_platform == "darwin"
+pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-WebKit==13.1; sys_platform == "darwin"
+pyobjc-framework-Security==13.1; sys_platform == "darwin"
+pyobjc-framework-UniformTypeIdentifiers==13.1; sys_platform == "darwin"
 # #52: das Gerätetoken für „Angemeldet bleiben“ liegt in der
 # Anmeldeinformationsverwaltung von Windows bzw. im Schlüsselbund von macOS.
 keyring==25.7.0; sys_platform == "win32" or sys_platform == "darwin"

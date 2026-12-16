@@ -8,6 +8,8 @@ im Schlüsselbund des Systems, nie im WebView und nie in einer Adresse:
 - Beim Start und auf ``/login?next=…`` (Leerlauf-Grenze) tauscht sie das
   Token gegen ein neues und einen Einmalcode und lädt
   ``/geraete/anmelden``.
+- Etwa einmal am Tag erneuert sie das Token im Hintergrund, ohne das
+  Fenster: Der Server hält die Geräte-Sitzung nur so lange offen.
 - ``/login?abgemeldet=1`` heißt abgemeldet: Token weg.
 
 Schlüsselbund und Server sind hier Attrappen; pywebview ist nachgebaut
@@ -468,6 +470,255 @@ def test_ein_neues_token_ohne_ablage_wird_widerrufen(monkeypatch):
     assert attrappe.get_password(desktop.DIENST, 'https://nk.example') is None
 
 
+# --- Erneuern im Hintergrund (Review zu #57) ------------------------------------------
+
+BASIS = 'https://nk.example'
+
+
+def _still(token='nkg_alt'):
+    attrappe = Attrappe()
+    if token:
+        attrappe.set_password(desktop.DIENST, BASIS, token)
+    return desktop.StilleAnmeldung(desktop.Schluesselbund(attrappe)), attrappe
+
+
+def test_auffrischen_rotiert_das_token_ohne_das_fenster(monkeypatch):
+    """Die Sitzung im Fenster hängt am Gerät, nicht am Token: Sie bleibt, und
+    die Seite lädt nicht neu. Den Einmalcode braucht es dafür nicht."""
+    still, attrappe = _still()
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    assert still.auffrischen(BASIS) is True
+    assert server.aufrufe == [('/api/geraete/erneuern', {'token': 'nkg_alt'})]
+    assert attrappe.get_password(desktop.DIENST, BASIS) == 'nkg_neu'
+
+
+@pytest.mark.parametrize('status, bleibt', [(401, False), (429, True), (0, True), (500, True)])
+def test_auffrischen_scheitert_wie_der_start(monkeypatch, status, bleibt):
+    still, attrappe = _still()
+    still._erneuert_um = desktop.time.time() - desktop.AUFFRISCHEN_NACH_S
+    server = Server()
+    server.antworten['/api/geraete/erneuern'] = (status, {})
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    assert still.auffrischen(BASIS) is False
+    assert (attrappe.get_password(desktop.DIENST, BASIS) == 'nkg_alt') is bleibt
+    assert still.faellig()
+
+
+def test_auffrischen_ohne_token_fragt_nicht(monkeypatch):
+    still, _ = _still(token=None)
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    assert still.auffrischen(BASIS) is False
+    assert server.aufrufe == []
+
+
+def test_auffrischen_ohne_ablage_widerruft_das_neue_token(monkeypatch):
+    still, attrappe = _still()
+    monkeypatch.setattr(attrappe, 'set_password', Verweigert().set_password)
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    assert still.auffrischen(BASIS) is False
+    assert server.pfade() == ['/api/geraete/erneuern', '/api/geraete/widerrufen']
+
+
+def test_auffrischen_laesst_es_waehrend_einer_stillen_anmeldung(monkeypatch):
+    """Dieselbe Sperre wie ``ziel``: zwei Erneuerungen mit demselben Token
+    liefen auf dem Server ineinander."""
+    still, _ = _still()
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    with still._sperre:
+        assert still.auffrischen(BASIS) is False
+    assert server.aufrufe == []
+
+
+def test_faellig_erst_nach_zwanzig_stunden(monkeypatch):
+    """Der Server hält die Sitzung 24 Stunden nach der letzten Erneuerung
+    offen (geraete.OFFEN_SEIT_ERNEUERUNG). 20 Stunden lassen Luft für Netz
+    und Ruhezustand. Wanduhr, nicht monotonic: Die bleibt auf dem Mac im
+    Ruhezustand stehen."""
+    from nebenkostenfix import geraete
+    assert desktop.AUFFRISCHEN_NACH_S == 20 * 3600
+    assert desktop.AUFFRISCHEN_NACH_S < geraete.OFFEN_SEIT_ERNEUERUNG.total_seconds()
+    uhr = [1_000_000.0]
+    monkeypatch.setattr(desktop.time, 'time', lambda: uhr[0])
+    still, _ = _still()
+    monkeypatch.setattr(desktop, '_geraete_post', Server())
+    assert not still.faellig()  # in diesem Lauf noch nie erneuert
+    assert still.auffrischen(BASIS)
+    uhr[0] += desktop.AUFFRISCHEN_NACH_S - 1
+    assert not still.faellig()
+    uhr[0] += 1
+    assert still.faellig()
+
+
+class _Zaehlend(Attrappe):
+    """Zählt, wie oft die App den Schlüsselbund liest: Unter macOS kann jedes
+    Lesen nach einem Update die Rückfrage zeigen."""
+
+    def __init__(self):
+        super().__init__()
+        self.gelesen = 0
+
+    def get_password(self, dienst, konto):
+        self.gelesen += 1
+        return super().get_password(dienst, konto)
+
+
+@pytest.mark.parametrize('weg', ['ohne_token', 'abholen_scheitert'])
+def test_ohne_geraete_sitzung_liest_der_faden_den_schluesselbund_nicht(monkeypatch, weg):
+    """Review zu #80, Punkt 2: Ohne Geräte-Sitzung im Fenster gibt es nichts
+    offen zu halten. Nach „Ablehnen“ käme die Rückfrage von macOS sonst alle
+    30 Minuten wieder."""
+    attrappe = _Zaehlend()
+    still = desktop.StilleAnmeldung(desktop.Schluesselbund(attrappe))
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    if weg == 'ohne_token':
+        assert still.ziel(BASIS, '/') is None
+    else:
+        server.antworten['/api/geraete/abholen'] = (0, {})
+        still.abholen(BASIS, 'abholcode')
+    vorher = attrappe.gelesen
+    assert not still.faellig()
+    schlafen, _ = _schlafen(3)
+    with pytest.raises(_Ende):
+        desktop.auffrischen_lassen(still, lambda: BASIS, schlafen)
+    assert attrappe.gelesen == vorher
+    assert '/api/geraete/erneuern' not in server.pfade()
+
+
+class _UnterSperre(Attrappe):
+    """Merkt sich bei jedem Zugriff, ob die Sperre gehalten ist."""
+
+    def __init__(self):
+        super().__init__()
+        self.still = None
+        self.gesperrt = []
+
+    def _merken(self):
+        if self.still is not None:
+            self.gesperrt.append(self.still._sperre.locked())
+
+    def get_password(self, dienst, konto):
+        self._merken()
+        return super().get_password(dienst, konto)
+
+    def set_password(self, dienst, konto, wert):
+        self._merken()
+        super().set_password(dienst, konto, wert)
+
+    def delete_password(self, dienst, konto):
+        self._merken()
+        super().delete_password(dienst, konto)
+
+
+@pytest.mark.parametrize('weg', ['abholen', 'abmelden'])
+def test_abholen_und_abmelden_unter_der_sperre(monkeypatch, weg):
+    """Review zu #80, Punkt 3: Der Faden schreibt jetzt auch. Liefe
+    ``auffrischen`` während des Abmeldens, landete das neue Token nach dem
+    Löschen im Schlüsselbund, obwohl das Gerät auf dem Server weg ist."""
+    attrappe = _UnterSperre()
+    attrappe.set_password(desktop.DIENST, BASIS, 'nkg_alt')
+    still = desktop.StilleAnmeldung(desktop.Schluesselbund(attrappe))
+    attrappe.still = still
+    attrappe.gesperrt.clear()
+    monkeypatch.setattr(desktop, '_geraete_post', Server())
+    if weg == 'abholen':
+        still.abholen(BASIS, 'abholcode')
+    else:
+        assert still.abmelden(BASIS)
+    assert attrappe.gesperrt and all(attrappe.gesperrt)
+    assert not still._sperre.locked()
+
+
+@pytest.mark.parametrize('weg', ['start', 'abholen'])
+def test_start_und_abholen_zaehlen_als_erneuert(monkeypatch, weg):
+    """Beide setzen ``zuletzt_benutzt_am`` auf dem Server."""
+    still, _ = _still()
+    monkeypatch.setattr(desktop, '_geraete_post', Server())
+    if weg == 'start':
+        assert still.ziel(BASIS, '/')
+    else:
+        still.abholen(BASIS, 'abholcode')
+    assert not still.faellig()
+
+
+class _Ende(Exception):
+    pass
+
+
+def _schlafen(runden):
+    pausen = []
+
+    def schlafen(sekunden):
+        if len(pausen) == runden:
+            raise _Ende
+        pausen.append(sekunden)
+    return schlafen, pausen
+
+
+def test_der_zeitgeber_erneuert_nur_wenn_faellig(monkeypatch):
+    still, attrappe = _still()
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    faellig = iter([False, True, False])
+    monkeypatch.setattr(still, 'faellig', lambda: next(faellig))
+    schlafen, pausen = _schlafen(3)
+    with pytest.raises(_Ende):
+        desktop.auffrischen_lassen(still, lambda: BASIS, schlafen)
+    assert pausen == [desktop.AUFFRISCHEN_PRUEFEN_S] * 3
+    assert desktop.AUFFRISCHEN_PRUEFEN_S == 30 * 60
+    assert server.pfade() == ['/api/geraete/erneuern']
+
+
+def test_der_zeitgeber_ohne_server_tut_nichts(monkeypatch):
+    """Offline-Seite oder lokaler Modus: keine Basis, kein Aufruf."""
+    still, _ = _still()
+    server = Server()
+    monkeypatch.setattr(desktop, '_geraete_post', server)
+    schlafen, _ = _schlafen(2)
+    with pytest.raises(_Ende):
+        desktop.auffrischen_lassen(still, lambda: None, schlafen)
+    assert server.aufrufe == []
+
+
+def test_der_zeitgeber_ueberlebt_einen_fehler(monkeypatch):
+    """Ein Fehler in einer Runde beendet den Faden nicht, sonst erneuerte die
+    App bis zum nächsten Start nie wieder."""
+    still, _ = _still()
+
+    def kaputt(*_):
+        raise RuntimeError('kaputt')
+
+    monkeypatch.setattr(desktop, '_geraete_post', kaputt)
+    schlafen, pausen = _schlafen(3)
+    with pytest.raises(_Ende):
+        desktop.auffrischen_lassen(still, lambda: BASIS, schlafen)
+    assert len(pausen) == 3
+
+
+def test_der_zeitgeber_startet_mit_schluesselbund(geraetemodus, monkeypatch):
+    gestartet = []
+    monkeypatch.setattr(desktop, 'auffrischen_lassen',
+                        lambda still, basis_von, *_: gestartet.append(basis_von()))
+    monkeypatch.setattr(desktop.threading, 'Thread', _sofort)
+    assert desktop.main([]) == 0
+    assert gestartet == [geraetemodus.basis]
+
+
+def test_ohne_schluesselbund_kein_zeitgeber(servermodus, testserver, monkeypatch):
+    basis, antworten = testserver
+    antworten['/api/health'] = GESUND
+    windows_ordner.einstellungen_schreiben(server=basis)
+    gestartet = []
+    monkeypatch.setattr(desktop, 'auffrischen_lassen', lambda *a: gestartet.append(a))
+    monkeypatch.setattr(desktop.threading, 'Thread', _sofort)
+    assert desktop.main([]) == 0
+    assert gestartet == []
+
+
 # --- Menü ---------------------------------------------------------------------------
 
 def test_menue_abmelden(geraetemodus, monkeypatch):
@@ -647,3 +898,15 @@ def test_die_anleitung_zum_servermodus_nennt_den_schluesselbund_von_macos():
     assert 'Unter macOS fehlt' not in text
     for wort in ('Schlüsselbund', 'Immer erlauben', 'Ablehnen', 'Ablage → Abmelden'):
         assert wort in text, wort
+
+
+def test_die_anleitung_sagt_dass_die_geraete_sitzung_offen_bleibt():
+    """Review zu #57: Mit Häkchen läuft die Sitzung nicht mehr nach der
+    Leerlauf-Grenze ab, solange die App etwa einmal am Tag erneuert."""
+    text = ' '.join((WURZEL / 'docs' / 'servermodus.md').read_text(encoding='utf-8').split())
+    assert 'meldet sich die App beim Start und nach der Leerlauf-Grenze selbst an' not in text
+    assert 'Die App meldet sich beim nächsten Klick selbst wieder an' not in text
+    for wort in ('bleibt die Sitzung offen', 'einmal am Tag', '24 Stunden'):
+        assert wort in text, wort
+    # Review zu #80: Die Frist hängt auch an der Sitzung selbst.
+    assert 'höchstens einen Tag nach ihrer letzten Nutzung' in text

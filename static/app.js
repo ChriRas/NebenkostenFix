@@ -1802,10 +1802,11 @@ function initBarrierearm() {
 const LEERLAUF_WARNUNG_MS = 5 * 60 * 1000;
 let leerlaufMs = 60 * 60 * 1000;
 let letzteBedienung = Date.now();
-// #52: Mit „Angemeldet bleiben“ meldet die Desktop-App sich nach der Grenze
-// beim nächsten Klick still wieder an. „Sie werden abgemeldet“ stimmte dann
-// nicht, und ginge die Seite selbst zur Anmeldung, lüde sie nach jeder Grenze
-// neu: Das Fenster blitzte im Leerlauf ständig.
+// #52: Mit „Angemeldet bleiben“ hält der Server die Sitzung der Desktop-App
+// über die Grenze offen, solange die App das Gerät erneuert. Endet sie doch,
+// meldet die App sich beim nächsten Klick still wieder an. „Sie werden
+// abgemeldet“ stimmte also nicht, und ginge die Seite selbst zur Anmeldung,
+// lüde sie nach jeder Grenze neu: Das Fenster blitzte im Leerlauf ständig.
 let leerlaufStill = false;
 
 async function initLeerlauf() {
@@ -8889,8 +8890,17 @@ async function fetchBillingHistory() {
             const createdFmt = r.created_at || '';
             
             // Build PDF link buttons dynamically
+            // Die Nachberechnung hat nur das Blatt, mit dem sie angelegt wurde;
+            // der Nachreich-Knopf gehört zur Abrechnung selbst.
+            const istNachberechnung = r.art === 'nachberechnung';
             let pdfButtons = '';
-            if (r.document_path) {
+            if (istNachberechnung) {
+                if (r.document_path) {
+                    pdfButtons += `<a href="${dateiAdresse('abrechnung', r.id)}" class="btn-secondary" target="_blank" style="display: flex; align-items: center; gap: 8px;" title="PDF der Nachberechnung ansehen">
+                        PDF ansehen
+                    </a>`;
+                }
+            } else if (r.document_path) {
                 pdfButtons += `<a href="${dateiAdresse('abrechnung', r.id)}" class="btn-secondary" target="_blank" style="display: flex; align-items: center; gap: 8px;" title="Einfache PDF ansehen">
                     PDF ansehen (einfach)
                 </a>`;
@@ -8903,18 +8913,24 @@ async function fetchBillingHistory() {
                 pdfButtons += `<a href="${dateiAdresse('abrechnung-detailliert', r.id)}" class="btn-secondary btn-tint" target="_blank" style="display: flex; align-items: center; gap: 8px;" title="Detaillierte PDF ansehen">
                     PDF ansehen (detailliert)
                 </a>`;
-            } else {
+            } else if (!istNachberechnung) {
                 pdfButtons += `<button class="btn-secondary btn-tint" onclick="generateMissingPdf(${r.tenant_id}, '${r.start_date}', '${r.end_date}', true, this)" style="border-style: dashed;" title="Detaillierte PDF nachträglich erstellen">
                     PDF erstellen (detailliert)
                 </button>`;
             }
-            
+            if (r.nachberechnung_moeglich) {
+                pdfButtons += `<button class="btn-secondary" onclick="nachberechnungAnlegen(${Number(r.id)}, ${Number(r.tenant_id)}, '${r.start_date}', '${r.end_date}', this)" title="Die Kostenarten aus dem Vorbehalt mit den inzwischen vorliegenden Rechnungen abrechnen; diese Abrechnung bleibt unverändert">
+                    Nachberechnung anlegen
+                </button>`;
+            }
+            const artZusatz = istNachberechnung ? 'Nachberechnung | ' : '';
+
             const regelstandBlock = r.veraltet ? regelstandHinweis(r.id, r.regelstand_aenderungen) : '';
             card.innerHTML = `
                 <div>
                     <h3 style="margin:0; font-size: 18px;">${escapeHtml(r.tenant_name)} <span style="font-size: 13px; color: var(--text-muted); font-weight: normal;">(${escapeHtml(r.apartment_name)} - ${escapeHtml(r.property_name)})</span></h3>
                     <p style="margin: 8px 0 0 0; color: var(--text-muted);">
-                        Zeitraum: ${startFmt} - ${endFmt} | Erstellt am: ${createdFmt}
+                        ${escapeHtml(artZusatz)}Zeitraum: ${startFmt} - ${endFmt} | Erstellt am: ${createdFmt}
                         ${zahlungsstandPille(r)}
                     </p>
                     ${regelstandBlock}
@@ -8947,6 +8963,86 @@ async function deleteBillingReport(id) {
     } catch (e) {
         console.error(e);
         showError(meldungZu(e, 'Fehler beim Löschen der Abrechnung.'));
+    }
+}
+
+async function nachberechnungAnlegen(berichtId, tenantId, startDate, endDate, btnElement) {
+    "Legt zur Abrechnung unter Vorbehalt die Nachberechnung an (eigene Abrechnung neben der ursprünglichen)."
+    // Erst rechnen und zeigen, was herauskommt, dann festschreiben -- wie bei
+    // jeder Abrechnung. Ein E-Befund (etwa E-CO2-AUSWEIS-FEHLT) sperrt: Die
+    // Nachberechnung wäre nicht endgültig, und eine zweite gibt es nicht.
+    btnElement.disabled = true;
+    zeigeArbeit(btnElement, true);
+    let vorschau;
+    try {
+        const res = await fetch('/api/billing/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                tenant_id: tenantId,
+                start_date: startDate,
+                end_date: endDate,
+                nachberechnung_zu: berichtId
+            })
+        });
+        if (!res.ok) throw await serverFehler(res);
+        vorschau = await res.json();
+    } catch (e) {
+        console.error(e);
+        showError(meldungZu(e, 'Die Nachberechnung konnte nicht berechnet werden.'));
+        btnElement.disabled = false;
+        zeigeArbeit(btnElement, false);
+        return;
+    }
+    zeigeArbeit(btnElement, false);
+    const nb = vorschau.nachberechnung || {};
+    const sperrend = (vorschau.warnings || []).filter(w => typeof w === 'string' && w.startsWith('E-'));
+    if (sperrend.length > 0) {
+        showError('Die Nachberechnung kann so nicht angelegt werden: ' + sperrend.join(' '));
+        btnElement.disabled = false;
+        return;
+    }
+    const zeilen = [
+        `Kostenarten: ${(nb.kostenarten || []).join(', ')}`,
+        `Kosten neu berechnet: ${euroText(nb.neu)}`,
+        `Bisher abgerechnet: ${euroText(nb.bisher)}`,
+        `Differenz: ${euroText(nb.differenz)}`,
+    ];
+    if (Number(nb.nachtraegliche_zahlungen)) {
+        zeilen.push(`Abzüglich nachträglich eingegangene Zahlungen: ${euroText(nb.nachtraegliche_zahlungen)}`);
+    }
+    const saldo = Number(vorschau.balance || 0);
+    zeilen.push(saldo > 0 ? `Nachzahlung: ${euroText(saldo)}`
+        : (saldo < 0 ? `Guthaben: ${euroText(-saldo)}` : 'Ausgeglichen: 0,00 €'));
+    const hinweise = (vorschau.warnings || []).filter(w => typeof w === 'string');
+    if (hinweise.length > 0) zeilen.push('', ...hinweise);
+    zeilen.push('', 'Die bisherige Abrechnung bleibt unverändert.');
+    if (!await frage(zeilen.join('\n'), 'Nachberechnung anlegen', false, 'Nachberechnung prüfen')) {
+        btnElement.disabled = false;
+        return;
+    }
+    zeigeArbeit(btnElement, true);
+    try {
+        const res = await fetch('/api/billing/finalize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                tenant_id: tenantId,
+                start_date: startDate,
+                end_date: endDate,
+                nachberechnung_zu: berichtId,
+                detailed: false
+            })
+        });
+        if (!res.ok) throw await serverFehler(res);
+        showSuccess('Nachberechnung angelegt.');
+        fetchBillingHistory();
+    } catch (e) {
+        console.error(e);
+        showError(meldungZu(e, 'Die Nachberechnung konnte nicht angelegt werden.'));
+        btnElement.disabled = false;
+    } finally {
+        zeigeArbeit(btnElement, false);
     }
 }
 
@@ -11582,7 +11678,9 @@ async function toggleBillingReportField() {
                 reports.forEach(r => {
                     const opt = document.createElement('option');
                     opt.value = r.id;
-                    opt.textContent = `Abrechnung ${r.start_date} bis ${r.end_date}`;
+                    // Abrechnung und Nachberechnung tragen denselben Zeitraum.
+                    const art = r.art === 'nachberechnung' ? 'Nachberechnung' : 'Abrechnung';
+                    opt.textContent = `${art} ${datumText(r.start_date)} bis ${datumText(r.end_date)}`;
                     reportSelect.appendChild(opt);
                 });
                 

@@ -702,9 +702,14 @@ def _ueber_die_einrichtung(app, paket):
     assert start.status_code == 201, start.get_data(as_text=True)
     kennung = start.get_json()['id']
     stueck = start.get_json()['stueck']
-    stueck_antwort = client.put(f'/api/umzug/hochladen/{kennung}?ab=0',
-                                headers=kopf, data=daten[:stueck])
-    assert stueck_antwort.status_code == 200, stueck_antwort.get_data(as_text=True)
+    # Alle Stuecke senden: Das Paket nimmt den Belegordner des ganzen
+    # Testlaufs mit und passt nicht immer in ein einziges Stueck.
+    ab = 0
+    while ab < len(daten):
+        stueck_antwort = client.put(f'/api/umzug/hochladen/{kennung}?ab={ab}',
+                                    headers=kopf, data=daten[ab:ab + stueck])
+        assert stueck_antwort.status_code == 200, stueck_antwort.get_data(as_text=True)
+        ab = stueck_antwort.get_json()['empfangen']
     vorschau = client.post('/api/umzug/pruefen', headers=kopf,
                            json={'hochgeladen': kennung})
     assert vorschau.get_json()['einspielbar'] is True, vorschau.get_json()

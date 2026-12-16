@@ -2559,8 +2559,19 @@ def _hinweise_heizkostenv(vorgang: Vorgang, warnings: list) -> None:
         alle = (vorgang.rechnungen_des_zeitraums
                 if vorgang.rechnungen_des_zeitraums is not None
                 else vorgang.rechnungen)
-        direkt = {r.wohnung_id for r in alle if ist_direkte_heizrechnung(r)}
-        if direkt:
+        heiz = [r for r in alle if ist_direkte_heizrechnung(r)]
+        direkt = {r.wohnung_id for r in heiz}
+        # Bei einer Auswahl der Kostenarten kommt der Hinweis nur, wenn eine
+        # Heizrechnung im Umfang liegt, die diese Wohnung betrifft: hat sie
+        # eine eigene direkte Heizrechnung, diese (dieselbe Bedingung wie die
+        # Einstufung), sonst irgendeine des Hauses. Die Namen bleiben
+        # ungefiltert, der Hinweis lautet dann wie bei der vollen Abrechnung.
+        if vorgang.wohnung.id in direkt:
+            betrifft = [r for r in heiz if r.wohnung_id == vorgang.wohnung.id]
+        else:
+            betrifft = heiz
+        if direkt and (not vorgang.kategorien_filter
+                       or any(im_umfang(vorgang, r) for r in betrifft)):
             namen = [w.name for w in vorgang.wohnungen if w.id in direkt]
             warnings.append(co2.HINWEIS_HKV_OHNE_ANLAGE.format(
                 wohnungen=', '.join(namen)))
@@ -2620,6 +2631,22 @@ def _hinweis_fernablesbar(vorgang: Vorgang, warnings: list) -> None:
     warnings.append(vorlage.format(geraete=liste))
 
 
+def _eigene_heizung_im_umfang(vorgang: Vorgang) -> bool:
+    """Rechnet diese Abrechnung eine direkte Heizrechnung der eigenen Wohnung ab?
+
+    Eine Teilabrechnung ohne die Heizkosten (Auswahl der Kostenarten, auch die
+    Nachberechnung) braucht keine Einstufung: kein Ausweis mit 0,00 € und
+    keine Sperre wegen fehlender CO2-Angaben im Pool. Gefragt wird nur nach
+    der eigenen Wohnung; den Pool bildet ``_co2_einstufung_gesondert`` weiter
+    aus allen Rechnungen des Zeitraums.
+    """
+    alle = (vorgang.rechnungen_des_zeitraums
+            if vorgang.rechnungen_des_zeitraums is not None
+            else vorgang.rechnungen)
+    return any(ist_direkte_heizrechnung(r) and r.wohnung_id == vorgang.wohnung.id
+               and im_umfang(vorgang, r) for r in alle)
+
+
 def _co2_einstufung_gesondert(vorgang: Vorgang,
                               warnings: list) -> Optional[dict]:
     """Die Einstufung der gesondert versorgten Wohnungen -- oder ``None``.
@@ -2634,8 +2661,12 @@ def _co2_einstufung_gesondert(vorgang: Vorgang,
     (``selbstversorger``). Eine Wohnung mit eigenem Energievertrag und
     trotzdem einer Heizrechnung bekommt den Hinweis W-CO2-EIGENER-VERTRAG.
 
-    Gerechnet wird nur, wenn die Wohnung dieses Mieters selbst im Pool ist;
-    der Anlagenweg (``_co2_einstufung``) bleibt davon unberuehrt.
+    Gerechnet wird nur, wenn die Wohnung dieses Mieters selbst im Pool ist
+    und ihre eigene direkte Heizrechnung im Umfang der Abrechnung liegt
+    (``_eigene_heizung_im_umfang``, Auswahl der Kostenarten); der
+    Anlagenweg (``_co2_einstufung``) bleibt davon unberuehrt. Die
+    Einstufung liest alle Rechnungen des Zeitraums, Kosten und Quellen der
+    eigenen Wohnung im Ausweis nur die im Umfang (``im_umfang``).
 
     § 5 Abs. 1 S. 5: die Emission jeder Wohnung wird vom Lieferzeitraum
     ihrer Rechnungen auf den Abrechnungszeitraum umgerechnet, bevor der
@@ -2643,6 +2674,8 @@ def _co2_einstufung_gesondert(vorgang: Vorgang,
     Rechnung des Pools eine Angabe, steht E-CO2-AUSWEIS-FEHLT in den
     Warnungen und es gibt keine Einstufung (alles oder nichts, D-54).
     """
+    if not _eigene_heizung_im_umfang(vorgang):
+        return None
     von, bis = vorgang.abrechnungszeitraum or (vorgang.beginn, vorgang.ende)
     bis_grenze = grenze(bis)
     alle = (vorgang.rechnungen_des_zeitraums
@@ -2705,7 +2738,12 @@ def _co2_einstufung_gesondert(vorgang: Vorgang,
     # Mietverhaeltnis. Die Summe des Pools liesse den Mieter die Kosten der
     # Nachbarwohnung ausrechnen (Datenschutz) und passte nicht zu „davon X
     # auf dieses Mietverhaeltnis“. Gerechnet wird damit nichts.
-    eigene = [r for w, rs in pool if w.id == vorgang.wohnung.id for r in rs]
+    eigene, uebrige = _co2_quellen_im_mietfenster(
+        vorgang, [r for w, rs in pool if w.id == vorgang.wohnung.id for r in rs])
+    # Kosten und Quellen nur aus Rechnungen im Umfang (Auswahl der
+    # Kostenarten): eine nicht gewaehlte eigene Heiz-Kostenart legt diese
+    # Abrechnung nicht um. Fuer die Einstufung zaehlt sie oben weiter mit.
+    eigene = [r for r in eigene if im_umfang(vorgang, r)]
     kosten = sum((dec(r.co2_kosten) for r in eigene), NULL)
     wert = emission / dec(flaeche)
     # § 5 Abs. 1 S. 4: ein vereinbarter Zeitraum unter einem Jahr kuerzt die
@@ -2735,6 +2773,34 @@ def _co2_einstufung_gesondert(vorgang: Vorgang,
             }
             for r in eigene
         ],
+        'uebrige_rechnungen': uebrige,
+    }
+
+
+def _co2_quellen_im_mietfenster(vorgang: Vorgang, rechnungen: list) -> tuple:
+    """``(eigene, uebrige)``: die Rechnungen der eigenen Wohnung im Ausweis.
+
+    Mit Nummer, kg und Euro stehen nur die Rechnungen, die das Mietfenster
+    dieses Mietverhaeltnisses (``vorgang.beginn`` bis vor
+    ``vorgang.ende_grenze``) mindestens einen Tag beruehren. Bei einem Mieterwechsel gehoert der Rest
+    in die Zeit des anderen Mietverhaeltnisses: er zaehlt fuer die
+    Einstufung mit, steht aber nur als Summe da (Anzahl und kg, ohne Nummer
+    und ohne Euro), wie die Nachbarwohnungen im Pool (Datenschutz).
+    ``uebrige`` ist ``None``, wenn alle Rechnungen im Fenster liegen.
+    """
+    ende_grenze = vorgang.ende_grenze
+    eigene, rest = [], []
+    for r in rechnungen:
+        if r.beginn < ende_grenze and r.ende_grenze > vorgang.beginn:
+            eigene.append(r)
+        else:
+            rest.append(r)
+    if not rest:
+        return eigene, None
+    return eigene, {
+        'anzahl': len(rest),
+        'emission_kg': float(co2.runde_wert(
+            sum((dec(r.co2_emission_kg) for r in rest), NULL))),
     }
 
 
@@ -3471,10 +3537,18 @@ def rechnungen_im_umfang(vorgang: Vorgang) -> list:
     ungefilterte Liste: sie soll auch auf einen Zaehler hinweisen, der zu einer
     gerade abgewaehlten Kategorie gehoert.
     """
-    if not vorgang.kategorien_filter:
-        return list(vorgang.rechnungen)
-    erlaubt = set(vorgang.kategorien_filter)
-    return [r for r in vorgang.rechnungen if r.kategorie.id in erlaubt]
+    return [r for r in vorgang.rechnungen if im_umfang(vorgang, r)]
+
+
+def im_umfang(vorgang: Vorgang, rechnung: Rechnung) -> bool:
+    """Gehoert die Rechnung zu einer Kostenart, die der Vermieter abrechnen will?
+
+    Ohne Auswahl der Kostenarten gehoert jede dazu. Dieselbe Pruefung fuer
+    ``rechnungen_im_umfang`` und fuer die Wege, die alle Rechnungen des
+    vereinbarten Zeitraums lesen (Gasetagenheizung).
+    """
+    return (not vorgang.kategorien_filter
+            or rechnung.kategorie.id in vorgang.kategorien_filter)
 
 
 def _fuer_die_wohnung(vorgang: Vorgang, rechnungen: Sequence[Rechnung]) -> list:
@@ -3531,10 +3605,12 @@ def abdeckungsluecken(vorgang: Vorgang, rechnungen: Sequence[Rechnung]) -> list:
     """
     von, bis = vorgang.beginn, vorgang.ende_grenze
     je_art: dict = {}
+    ids: dict = {}
     for r in _fuer_die_wohnung(vorgang, rechnungen):
         a, b = max(r.beginn, von), min(r.ende_grenze, bis)
         if a < b:
             je_art.setdefault(r.kategorie.name, []).append((a, b))
+            ids.setdefault(r.kategorie.name, r.kategorie.id)
     ergebnis = []
     for name in sorted(je_art):
         luecken, stand = [], von
@@ -3547,6 +3623,7 @@ def abdeckungsluecken(vorgang: Vorgang, rechnungen: Sequence[Rechnung]) -> list:
         if luecken:
             ergebnis.append({
                 'kategorie': name,
+                'kategorie_id': ids[name],
                 'tage': tage(von, bis) - sum(tage(a, b) for a, b in luecken),
                 'von_tagen': tage(von, bis),
                 'luecken': [(a, letzter_tag(b)) for a, b in luecken],
@@ -4783,6 +4860,9 @@ def rechne(vorgang: Vorgang) -> dict:
         'ausweis_35a': lohnausweis.ausweis(lohn_35a),
         # Der Satz fuers PDF, wenn Rechnungen im Zeitraum fehlen (F-115).
         'vorbehalt': abdeckungs_vorbehalt(luecken),
+        # Dieselben Kostenarten als ID: die Nachberechnung erkennt an ihnen,
+        # was sie rechnet -- der Satz traegt nur den Namen von damals.
+        'vorbehalt_kostenarten': [e['kategorie_id'] for e in luecken],
         # D-116: dieselbe Meldung nur einmal, in der Reihenfolge des Auftretens.
         'warnings': meldungen_buendeln(warnings)
     }

@@ -690,6 +690,22 @@ class TenantBillingReport(db.Model):
     # NK-217: gegen diesen Regelstand rechnete die Abrechnung ohne
     # Unterschied nach -- der Hinweis „älterer Regelstand“ entfaellt dann.
     regelstand_geprueft = db.Column(db.String(50), nullable=True)
+    # Berichtstyp: die Abrechnung selbst oder eine Nachberechnung zu einer
+    # festgeschriebenen Abrechnung unter Vorbehalt. Die Nachberechnung rechnet
+    # nur die Kostenarten aus dem Vorbehalt und verweist auf ihr Original,
+    # das unveraendert bleibt.
+    art = db.Column(db.String(20), nullable=False, default='abrechnung',
+                    server_default='abrechnung')
+    ursprung_id = db.Column(db.Integer, db.ForeignKey(
+        'tenant_billing_reports.id', name='fk_tenant_billing_reports_ursprung'),
+        nullable=True)
+
+    __table_args__ = (
+        # Abrechnung ohne, Nachberechnung immer mit Original.
+        db.CheckConstraint("(art = 'abrechnung' AND ursprung_id IS NULL)"
+                           " OR (art = 'nachberechnung' AND ursprung_id IS NOT NULL)",
+                           name='ck_tenant_billing_reports_art'),
+    )
 
     tenant = db.relationship('Tenant', backref=db.backref('billing_reports', lazy=True, cascade="all, delete-orphan"))
 

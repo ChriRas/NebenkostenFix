@@ -12,10 +12,14 @@ Der Ablauf, damit das Token nie in einer Adresse oder im Fenster steht:
    einmalig, eine Minute gueltig). Die App sieht ihn beim Laden und tauscht
    ihn per ``POST /api/geraete/abholen`` gegen das Token. Holt sie es nicht
    ab, verschwindet das Geraet mit dem Code wieder.
-2. Start und Ablauf der Leerlauf-Grenze: ``POST /api/geraete/erneuern`` gibt
-   ein neues Token und einen Einmalcode; ``GET /geraete/anmelden?code=``
-   beginnt damit die Sitzung im Fenster. Die Leerlauf-Grenze bleibt, der
-   Server braucht keine Ausnahme (Vorgabe des Maintainers in #52).
+2. Start: ``POST /api/geraete/erneuern`` gibt ein neues Token und einen
+   Einmalcode; ``GET /geraete/anmelden?code=`` beginnt damit die Sitzung im
+   Fenster. Die Leerlauf-Grenze haelt diese Sitzung nicht an, solange die App
+   das Geraet erneuert und die Sitzung selbst nicht laenger als einen Tag
+   still ist (``offen_halten``). Erneuern tut die App etwa einmal am Tag im
+   Hintergrund, ohne das Fenster neu zu laden (Review zu #57). Bleibt die
+   Erneuerung aus, gilt die Grenze wieder, und die App meldet sich danach
+   still neu an.
 3. Jede Erneuerung ersetzt das Token (Rotation). Taucht ein ersetztes wieder
    auf, ist es kopiert worden: das Geraet ist abgemeldet (RFC 9700, 4.14.2).
 
@@ -53,6 +57,10 @@ SITZUNG_KEY = 'geraet'
 ADRESS_PARAMETER = 'geraet'
 CODE_GUELTIG_S = 60
 OHNE_NUTZUNG = timedelta(days=30)
+# So lange nach der letzten Erneuerung haelt die Leerlauf-Grenze eine
+# Geraete-Sitzung nicht an, und so lange darf die Sitzung selbst still sein.
+# Die App erneuert nach 20 Stunden (desktop.py).
+OFFEN_SEIT_ERNEUERUNG = timedelta(hours=24)
 HOECHSTENS = 10
 NAME_OHNE = 'Rechner ohne Namen'
 
@@ -252,6 +260,28 @@ def sitzung_gilt(user_id: int) -> bool:
         return True
     geraet = zur_sitzung()
     return geraet is not None and geraet.user_id == user_id and not verwaist(geraet)
+
+
+def offen_halten(still_s: int) -> bool:
+    """Bleibt diese Sitzung ueber die Leerlauf-Grenze hinaus offen?
+
+    Nur eine Geraete-Sitzung, und nur solange die App das Geraet erneuert:
+    Sonst rotierte das Token nicht, „Zuletzt benutzt“ bliebe stehen, und nach
+    30 Tagen fiele das Geraet mitten in der Arbeit heraus (Review zu #57). Ob
+    Geraet und Konto passen, hat ``sitzung_gilt`` schon geprueft.
+
+    ``still_s``: so lange war die Sitzung selbst ohne Anfrage. Dieselbe Frist
+    gilt auch dafuer (Review zu #80): Flask nimmt ein Sitzungs-Cookie bis zu
+    31 Tage an, und eine alte Kopie gaelte sonst wieder, solange die App das
+    Geraet erneuert.
+    """
+    if session.get(SITZUNG_KEY) is None:
+        return False
+    if still_s > OFFEN_SEIT_ERNEUERUNG.total_seconds():
+        return False
+    geraet = zur_sitzung()
+    return (geraet is not None
+            and geraet.zuletzt_benutzt_am >= zeit.jetzt_utc() - OFFEN_SEIT_ERNEUERUNG)
 
 
 def _aufraeumen() -> None:
@@ -462,5 +492,6 @@ def init_geraete(app, sitzung_beginnen, sicheres_ziel, ohne_anmeldung_aktiv,
 
 __all__ = ['PRAEFIX', 'APP_KENNUNG', 'SITZUNG_KEY', 'AUSWEIS', 'aus_der_app', 'ausweis',
            'anmelden_mit_haekchen', 'ziel_ohne_abholcode', 'ziel_mit_abholcode', 'loeschen', 'fuer_konto_loeschen',
-           'alle_loeschen', 'zur_sitzung', 'verwaist', 'sitzung_gilt', 'aus_dem_fenster_der_app',
+           'alle_loeschen', 'zur_sitzung', 'verwaist', 'sitzung_gilt', 'offen_halten',
+           'aus_dem_fenster_der_app',
            'init_geraete']

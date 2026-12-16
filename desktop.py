@@ -669,6 +669,10 @@ APP_KENNUNG = 'NebenkostenFix-Desktop/'  # wie nebenkostenfix.geraete.APP_KENNUN
 # davor steht, was jeder Browser schickt.
 GRUND_AGENT = {'win32': 'Windows NT 10.0; Win64; x64', 'darwin': 'Macintosh; Intel Mac OS X 10_15_7'}
 STILL_HOECHSTENS = 3  # stille Anmeldungen je Minute, danach die Anmeldeseite
+# Erneuern im Hintergrund (Review zu #57): Der Server hält die Geräte-Sitzung
+# 24 Stunden nach der letzten Erneuerung offen, die App erneuert nach 20.
+AUFFRISCHEN_NACH_S = 20 * 3600
+AUFFRISCHEN_PRUEFEN_S = 30 * 60
 NICHT_ANGEMELDET = ('Auf diesem Rechner ist keine Anmeldung gespeichert. Abmelden können Sie '
                     'auch oben rechts auf der Seite.')
 LOKAL_ABGEMELDET = ('Auf diesem Rechner abgemeldet. Der Server war nicht erreichbar; dort '
@@ -793,18 +797,38 @@ class StilleAnmeldung:
         # Die Oberfläche lässt ?geraet= in der Adresse stehen: Neu laden
         # holt nicht noch einmal ab.
         self._abgeholt = set()
+        # Wanduhr der letzten Erneuerung: monotonic bleibt auf dem Mac im
+        # Ruhezustand stehen.
+        self._erneuert_um = None
+
+    def faellig(self) -> bool:
+        """Ist die Erneuerung im Hintergrund dran? Der Server hält die Sitzung
+        nur 24 Stunden nach der letzten offen (geraete.OFFEN_SEIT_ERNEUERUNG).
+        Erst wenn in diesem Lauf schon erneuert oder abgeholt wurde: Ohne
+        Geräte-Sitzung gibt es nichts offen zu halten, und nach „Ablehnen“
+        fragte macOS sonst alle 30 Minuten (Review zu #80)."""
+        return (self._erneuert_um is not None
+                and time.time() - self._erneuert_um >= AUFFRISCHEN_NACH_S)
 
     def abholen(self, basis: str, code: str) -> None:
         if code in self._abgeholt:
             return
         self._abgeholt.add(code)
+        # Blockierend: Der Faden schreibt sonst womöglich gleichzeitig.
+        with self._sperre:
+            self._abholen(basis, code)
+
+    def _abholen(self, basis: str, code: str) -> None:
         alt = self.bund.lesen(basis)
         status, antwort = _geraete_post(basis, '/api/geraete/abholen',
                                         {'code': code, 'name': rechnername()})
         token = antwort.get('token') if status == 201 else None
         # Lässt es sich nicht ablegen, bleibt es ungenutzt. Kein Widerruf: die
         # Sitzung hängt schon an diesem Gerät und endete sonst beim nächsten Klick.
-        if token and self.bund.schreiben(basis, token) and alt and alt != token:
+        if not (token and self.bund.schreiben(basis, token)):
+            return
+        self._erneuert_um = time.time()
+        if alt and alt != token:
             # Scheiterte vorher die stille Anmeldung, stünde der Rechner sonst
             # doppelt in der Liste.
             _geraete_post(basis, '/api/geraete/widerrufen', {'token': alt})
@@ -825,32 +849,70 @@ class StilleAnmeldung:
             if token is None:
                 return None
             self._versuche.append(jetzt)
-            status, antwort = _geraete_post(basis, '/api/geraete/erneuern', {'token': token})
-            if status == 401:
-                self.bund.loeschen(basis)  # widerrufen, abgelaufen oder ersetzt
-                return None
-            neu, code = antwort.get('token'), antwort.get('code')
-            if status != 200 or not neu or not code:
-                return None  # Netz, Sperre: Token behalten, Anmeldeseite zeigen
-            if not self.bund.schreiben(basis, neu):
-                # Sonst stünde nur das ersetzte Token im Schlüsselbund, und der
-                # nächste Start sähe für den Server aus wie eine Kopie.
-                self.bund.loeschen(basis)
-                _geraete_post(basis, '/api/geraete/widerrufen', {'token': neu})
-                return None
+            code = self._tauschen(basis, token)
+            if code is None:
+                return None  # Anmeldeseite zeigen
             return basis + '/geraete/anmelden?' + urllib.parse.urlencode(
                 {'code': code, 'next': weiter})
         finally:
             self._sperre.release()
 
+    def auffrischen(self, basis: str) -> bool:
+        """Erneuern im Hintergrund, ohne das Fenster (Review zu #57): Die
+        Sitzung hängt am Gerät, nicht am Token, sie bleibt. Den Einmalcode
+        braucht es nicht, er verfällt auf dem Server nach einer Minute."""
+        if not self._sperre.acquire(blocking=False):
+            return False
+        try:
+            token = self.bund.lesen(basis)
+            return token is not None and self._tauschen(basis, token) is not None
+        finally:
+            self._sperre.release()
+
+    def _tauschen(self, basis: str, token: str) -> str | None:
+        """Das Token gegen ein neues und den Einmalcode, nur unter der Sperre.
+        Liefert den Code, oder None: abgelehnt, Netz, Sperre."""
+        status, antwort = _geraete_post(basis, '/api/geraete/erneuern', {'token': token})
+        if status == 401:
+            self.bund.loeschen(basis)  # widerrufen, abgelaufen oder ersetzt
+            return None
+        neu, code = antwort.get('token'), antwort.get('code')
+        if status != 200 or not neu or not code:
+            return None  # Netz, Sperre: Token behalten
+        if not self.bund.schreiben(basis, neu):
+            # Sonst stünde nur das ersetzte Token im Schlüsselbund, und der
+            # nächste Start sähe für den Server aus wie eine Kopie.
+            self.bund.loeschen(basis)
+            _geraete_post(basis, '/api/geraete/widerrufen', {'token': neu})
+            return None
+        self._erneuert_um = time.time()
+        return code
+
     def abmelden(self, basis: str) -> bool:
         """Lokal zuerst: ist der Server nicht erreichbar, ist das Gerät hier
-        trotzdem abgemeldet. Auf dem Server verfällt es nach 30 Tagen."""
-        token = self.bund.lesen(basis)
-        self.bund.loeschen(basis)
+        trotzdem abgemeldet. Auf dem Server verfällt es nach 30 Tagen.
+        Blockierend unter der Sperre: Liefe ``auffrischen`` gleichzeitig, stünde
+        das neue Token nach dem Löschen wieder im Schlüsselbund (Review zu #80)."""
+        with self._sperre:
+            token = self.bund.lesen(basis)
+            self.bund.loeschen(basis)
         if token:
             _geraete_post(basis, '/api/geraete/widerrufen', {'token': token}, zeit=5)
         return token is not None
+
+
+def auffrischen_lassen(still: StilleAnmeldung, basis_von, schlafen=time.sleep) -> None:
+    """Der Faden für das Erneuern im Hintergrund: alle 30 Minuten nachsehen,
+    nach 20 Stunden erneuern. Ohne Server (Offline-Seite) nichts. Ein Fehler
+    beendet den Faden nicht, sonst erneuerte die App bis zum Neustart nie."""
+    while True:
+        schlafen(AUFFRISCHEN_PRUEFEN_S)
+        try:
+            basis = basis_von()
+            if basis and still.faellig():
+                still.auffrischen(basis)
+        except Exception:  # noqa: BLE001 -- nächste Runde versucht es wieder
+            protokoll.warning('Erneuern im Hintergrund gescheitert', exc_info=True)
 
 
 def schluesselbund_probe(bund: Schluesselbund | None = None) -> dict:
@@ -1524,6 +1586,10 @@ def server_fenster_starten(adresse: str) -> int:
         laden()
         # Das Update kommt von der Projektseite, nicht vom Server: auch offline.
         threading.Thread(target=update_anbieten, args=(fenster,), daemon=True).start()
+        if still.bund.nutzbar():
+            # Die Geräte-Sitzung bleibt offen, solange das Gerät erneuert wird.
+            threading.Thread(target=auffrischen_lassen,
+                             args=(still, lambda: zustand['basis']), daemon=True).start()
 
     try:
         # Nur mit Schlüsselbund nennt sich die App: erst dann zeigt der

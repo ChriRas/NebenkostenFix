@@ -63,7 +63,10 @@ BASISREVISION = "63738d5329b4"
 # R-HK-05); folgt auf ``d4b7e2a9c013``.
 # ``f2c8a1d7b350`` fuegt ``co2_erstattungsantraege`` und
 # ``apartments.heizung_gmodg`` hinzu (§ 6 Abs. 2, § 5a CO2KostAufG).
-KOPFREVISION = "f2c8a1d7b350"
+# ``a3e9d7c1f480`` fuegt ``tenant_billing_reports.art`` und ``ursprung_id``
+# hinzu (Nachberechnung zu einer Abrechnung unter Vorbehalt); folgt auf
+# ``f2c8a1d7b350``.
+KOPFREVISION = "a3e9d7c1f480"
 
 
 def _umgebung(dbdatei: Path, tmp_path: Path) -> dict:
@@ -3637,6 +3640,152 @@ def test_eine_sicherung_von_vor_fernablesbar_laesst_sich_einspielen(tmp_path):
     assert ergebnis["stand"] == KOPFREVISION
     assert ergebnis["bericht"]["schemastand_nachher"] == KOPFREVISION
     assert ergebnis["zeile"] == ["WMZ-531", "unbekannt"]
+
+
+CODE_NACHBERECHNUNG_WANDERUNG = """
+import json
+from sqlalchemy import text
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix.models import db
+
+
+def ausfuehren(sql):
+    try:
+        db.session.execute(text(sql))
+        db.session.commit()
+        return True
+    except Exception:
+        db.session.rollback()
+        return False
+
+
+with anwendung.app.app_context():
+    downgrade(revision="f2c8a1d7b350")
+    db.session.execute(text(
+        "INSERT INTO properties (id, name, is_standalone) VALUES (540, 'Vorbehaltshaus', 0)"))
+    db.session.execute(text(
+        "INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+        " VALUES (5401, 540, 'OG', 50, 1)"))
+    db.session.execute(text(
+        "INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+        " VALUES (5402, 5401, 'Mieter Probe', '2024-01-01')"))
+    db.session.execute(text(
+        "INSERT INTO tenant_billing_reports"
+        " (id, tenant_id, start_date, end_date, created_at, frist_ende, document_path)"
+        " VALUES (5403, 5402, '2025-01-01', '2025-12-31', '2026-02-01',"
+        " '2026-12-31', 'probe/alt.pdf')"))
+    db.session.commit()
+
+    upgrade()
+    stand = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    zeile = list(db.session.execute(text(
+        "SELECT tenant_id, start_date, end_date, document_path, art, ursprung_id"
+        " FROM tenant_billing_reports WHERE id = 5403")).one())
+    nach_erlaubt = ausfuehren(
+        "INSERT INTO tenant_billing_reports"
+        " (id, tenant_id, start_date, end_date, created_at, frist_ende, art, ursprung_id)"
+        " VALUES (5404, 5402, '2025-01-01', '2025-12-31', '2026-06-01',"
+        " '2026-12-31', 'nachberechnung', 5403)")
+    falsch_abgelehnt = not ausfuehren(
+        "UPDATE tenant_billing_reports SET art = 'sonstwas' WHERE id = 5403")
+    ohne_original_abgelehnt = not ausfuehren(
+        "INSERT INTO tenant_billing_reports"
+        " (id, tenant_id, start_date, end_date, created_at, frist_ende, art)"
+        " VALUES (5405, 5402, '2025-01-01', '2025-12-31', '2026-06-01',"
+        " '2026-12-31', 'nachberechnung')")
+    abrechnung_mit_original_abgelehnt = not ausfuehren(
+        "UPDATE tenant_billing_reports SET ursprung_id = 5403 WHERE id = 5403")
+
+    rueckweg_gesperrt = False
+    try:
+        downgrade(revision="f2c8a1d7b350")
+    except (Exception, SystemExit):
+        db.session.rollback()
+        rueckweg_gesperrt = db.session.execute(text(
+            "SELECT COUNT(*) FROM tenant_billing_reports WHERE id = 5404")).scalar() == 1
+    db.session.execute(text("DELETE FROM tenant_billing_reports WHERE id = 5404"))
+    db.session.commit()
+    downgrade(revision="f2c8a1d7b350")
+    zurueck = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    rest = list(db.session.execute(text(
+        "SELECT tenant_id, start_date, end_date, document_path"
+        " FROM tenant_billing_reports WHERE id = 5403")).one())
+
+print(json.dumps({"stand": stand, "zeile": zeile, "nach_erlaubt": nach_erlaubt,
+                  "falsch_abgelehnt": falsch_abgelehnt,
+                  "ohne_original_abgelehnt": ohne_original_abgelehnt,
+                  "abrechnung_mit_original_abgelehnt": abrechnung_mit_original_abgelehnt,
+                  "rueckweg_gesperrt": rueckweg_gesperrt,
+                  "zurueck": zurueck, "rest": rest}))
+"""
+
+
+def test_nachberechnungswanderung_wandert_ohne_verlust(tmp_path):
+    """Jeder bisherige Bericht wird eine „abrechnung“ ohne Ursprung; nur die
+    zwei Arten sind erlaubt. Der Rueckweg bricht ab, solange es eine
+    Nachberechnung gibt, danach steht der Altbestand unveraendert da."""
+    stand = _lauf(CODE_NACHBERECHNUNG_WANDERUNG, tmp_path / "nachber.db", tmp_path)
+
+    assert stand["stand"] == KOPFREVISION
+    assert stand["zeile"] == [5402, "2025-01-01", "2025-12-31", "probe/alt.pdf",
+                              "abrechnung", None]
+    assert stand["nach_erlaubt"]
+    assert stand["falsch_abgelehnt"]
+    # art ist an ursprung_id gebunden: Nachberechnung nur mit, Abrechnung nur
+    # ohne Original.
+    assert stand["ohne_original_abgelehnt"]
+    assert stand["abrechnung_mit_original_abgelehnt"]
+    assert stand["rueckweg_gesperrt"]
+    assert stand["zurueck"] == "f2c8a1d7b350"
+    assert stand["rest"] == [5402,"2025-01-01", "2025-12-31", "probe/alt.pdf"]
+
+
+CODE_EINSPIELEN_VOR_NACHBERECHNUNG = """
+import json, os
+from pathlib import Path
+from sqlalchemy import text
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix import backup
+from nebenkostenfix.models import TenantBillingReport, db
+
+ordner = Path(os.environ['DATA_DIR']) / 'probe-sicherungen'
+with anwendung.app.app_context():
+    downgrade(revision="f2c8a1d7b350")
+    db.session.execute(text(
+        "INSERT INTO properties (id, name, is_standalone) VALUES (541, 'Musterhaus', 0)"))
+    db.session.execute(text(
+        "INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+        " VALUES (5411, 541, 'EG', 50, 1)"))
+    db.session.execute(text(
+        "INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+        " VALUES (5412, 5411, 'Mieter Probe', '2024-01-01')"))
+    db.session.execute(text(
+        "INSERT INTO tenant_billing_reports"
+        " (id, tenant_id, start_date, end_date, created_at, frist_ende)"
+        " VALUES (5413, 5412, '2025-01-01', '2025-12-31', '2026-02-01', '2026-12-31')"))
+    db.session.commit()
+    archiv = backup.sicherung_erstellen(anwendung.app, ordner)
+    upgrade()
+    db.session.execute(text("DELETE FROM tenant_billing_reports WHERE id = 5413"))
+    db.session.commit()
+    bericht = backup.sicherung_einspielen(anwendung.app, archiv)
+    stand = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    b = TenantBillingReport.query.get(5413)
+    zeile = [b.tenant_id, b.end_date.isoformat(), b.art, b.ursprung_id]
+print(json.dumps({"stand": stand, "bericht": bericht, "zeile": zeile}))
+"""
+
+
+def test_eine_sicherung_von_vor_der_nachberechnung_laesst_sich_einspielen(tmp_path):
+    """Ein Archiv von vor ``a3e9d7c1f480`` kommt ganz zurueck."""
+    ergebnis = _lauf(CODE_EINSPIELEN_VOR_NACHBERECHNUNG, tmp_path / "vornach.db", tmp_path)
+
+    assert ergebnis["bericht"]["alembic_revision"] == "f2c8a1d7b350"
+    assert ergebnis["stand"] == KOPFREVISION
+    assert ergebnis["bericht"]["schemastand_nachher"] == KOPFREVISION
+    assert ergebnis["zeile"] == [5412,"2025-12-31", "abrechnung", None]
 
 
 CODE_CO2_ERSTATTUNG_WANDERUNG = """

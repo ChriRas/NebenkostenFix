@@ -54,7 +54,8 @@ kern:
 	  tests/test_zwischenablesung.py tests/test_co2_aufteilung.py \
 	  tests/test_co2_etagenheizung.py tests/test_hinweise_heizkostenv.py \
 	  tests/test_co2_erstattung.py tests/test_co2_pool_ausweis.py \
-	  tests/test_fernablesbar.py \
+	  tests/test_co2_kostenartenumfang.py \
+	  tests/test_fernablesbar.py tests/test_nachberechnung.py \
 	  tests/test_ht_nt.py tests/test_golden_fixtures.py \
 	  tests/test_allgemein_belegungsabschnitte.py tests/test_leerstand_einzige_wohnung.py \
 	  tests/test_leerstand_zaehlerzweig.py tests/test_wohnungsrechnung_leerstand.py \

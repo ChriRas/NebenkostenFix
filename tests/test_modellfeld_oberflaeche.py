@@ -190,6 +190,9 @@ OBERFLAECHE = {
         'zugestellt_am': 'zustellung-datum-',
         'document_path': 'generateMissingPdf',
         'document_path_detailed': 'generateMissingPdf',
+        # Nachberechnung: der Knopf in der Historie setzt beides.
+        'art': "r.art === 'nachberechnung'",
+        'ursprung_id': 'nachberechnung_zu',
     },
     'Payment': {
         'tenant_id': 'id="payment-tenant"',

@@ -40,7 +40,7 @@ from xml.sax.saxutils import escape  # nosec B406
 
 from nebenkostenfix import (abrechnungsart, anschrift as anschriften, betrkv,
                             heizung, pdf_stil, zeit)
-from nebenkostenfix.geld import NULL
+from nebenkostenfix.geld import NULL, dec
 from nebenkostenfix.rechenkern import DIREKT_ZUGEWIESEN, euro_text, zahl_text
 
 #: Die Nummern des § 2 BetrKV, die unter die HeizkostenV fallen -- aus dem
@@ -300,8 +300,13 @@ def build_uebersicht_elements(
     vermieter_anschrift: str | None = None,
     mieter_anschrift: str | None = None,
     aufstellung_folgt: bool = True,
+    nachberechnung: dict | None = None,
 ) -> list:
     """Das Uebersichtsblatt als Liste von Flowables, mit Seitenumbruch.
+
+    Bei einer Nachberechnung (``nachberechnung``) zieht das Blatt den bisher
+    abgerechneten Betrag ab und nur die danach eingegangenen Zahlungen
+    (``vorauszahlungen``); Titel und Zeilen sagen das.
 
     ``mieter_anschrift`` ist die Anschrift, an die diese Abrechnung geht --
     die Auswahl zwischen Wohnung und Zustelladresse hat
@@ -313,6 +318,9 @@ def build_uebersicht_elements(
     """
     stand = uebersicht(posten, vorauszahlungen=vorauszahlungen)
     pruefe_summe(stand, gesamtsumme)
+    bisher = dec(nachberechnung['bisher']) if nachberechnung else None
+    if nachberechnung:
+        stand['saldo'] -= bisher
 
     s = pdf_stil.STIL
     saetze = pdf_stil.stile(s)
@@ -321,7 +329,9 @@ def build_uebersicht_elements(
     # Der Rhythmus des Blattes: Titel, Luft, Kopfdaten, viel Luft,
     # Mieterdaten, viel Luft, Tabelle. Vorher klebte alles am Titel
     # (Befund: „die Überschrift ist viel zu nah an dem darunter").
-    elemente = [Paragraph(f'Nebenkostenabrechnung {jahr}'.strip(), saetze['Titel']),
+    titel = (f'Nachberechnung zur Nebenkostenabrechnung {jahr}' if nachberechnung
+             else f'Nebenkostenabrechnung {jahr}')
+    elemente = [Paragraph(titel.strip(), saetze['Titel']),
                 Spacer(1, pdf_stil.L)]
 
     zeitraum = f"{_tag(start_date)} bis {_tag(end_date)}" \
@@ -344,6 +354,7 @@ def build_uebersicht_elements(
         ('Mieter', tenant_name),
         ('Anschrift des Mieters', anschriften.saeubern(mieter_anschrift)),
         ('Abrechnungszeitraum', zeitraum),
+        ('Bisher abgerechnet', pdf_stil.geld(bisher)) if nachberechnung else
         ('Geleistete Vorauszahlungen', pdf_stil.geld(stand['vorauszahlungen'])),
     ], s, saetze)
     if mieterdaten is not None:
@@ -385,13 +396,23 @@ def build_uebersicht_elements(
     bezeichnung = ('Saldo (Nachzahlung)' if saldo > 0
                    else 'Saldo (Guthaben)' if saldo < 0 else 'Saldo (ausgeglichen)')
     farbe = (s.nachzahlung if saldo > 0 else s.guthaben if saldo < 0 else None)
+    if nachberechnung:
+        abzuege = [('Abzüglich bisher abgerechnet', '- ' + pdf_stil.geld(bisher),
+                    False, None)]
+        if stand['vorauszahlungen']:
+            abzuege.append(('Abzüglich nachträglich eingegangene Zahlungen',
+                            '- ' + pdf_stil.geld(stand['vorauszahlungen']),
+                            False, None))
+    else:
+        abzuege = [('Vorauszahlungen', '- ' + pdf_stil.geld(stand['vorauszahlungen']),
+                    False, None)]
     summen = pdf_stil.summenblock([
         ('Betriebskosten gesamt', pdf_stil.geld(stand['betriebskosten']), False, None),
         ('Heizkosten gesamt (HeizkostenV)', pdf_stil.geld(stand['heizkosten']),
          False, None),
-        ('Nebenkosten gesamt', pdf_stil.geld(stand['nebenkosten']), True, None),
-        ('Vorauszahlungen', '- ' + pdf_stil.geld(stand['vorauszahlungen']),
-         False, None),
+        ('Nebenkosten neu berechnet' if nachberechnung else 'Nebenkosten gesamt',
+         pdf_stil.geld(stand['nebenkosten']), True, None),
+        *abzuege,
         (bezeichnung, pdf_stil.geld(abs(saldo)), True, farbe),
     ], s, saetze, breite=296)
 

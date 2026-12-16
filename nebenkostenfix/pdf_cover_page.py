@@ -20,6 +20,9 @@ Melders gibt die Reihenfolge vor, und sie wird hier eingehalten:
       Ihre Vorauszahlungen:  - …
       Nachzahlung:             …
 
+    (Eine Nachberechnung zieht statt der Vorauszahlungen den bisher
+    abgerechneten Betrag ab, siehe ``nachberechnung_summen``.)
+
     Gruß des Vermieters
 
     ______________________
@@ -49,7 +52,7 @@ from xml.sax.saxutils import escape  # nosec B406
 from nebenkostenfix import anschrift as anschriften, vermieter_logo, zeit
 from nebenkostenfix import pdf_stil
 from nebenkostenfix.anschreiben import absaetze, anrede, teile
-from nebenkostenfix.geld import NULL
+from nebenkostenfix.geld import NULL, dec
 
 # Bestand: der Detailteil importiert diese Namen seit NK-177 von hier.
 COLOR_DARK = pdf_stil.STIL.text
@@ -83,6 +86,25 @@ def _anschrift(name, anschrift_text, saetze):
     return Paragraph('<br/>'.join(zeilen), saetze['Anschrift'])
 
 
+def nachberechnung_summen(neu, nachberechnung, nachtraeglich):
+    """Die Zeilen über dem Saldo einer Nachberechnung, für alle Blätter gleich.
+
+    ``neu`` sind die Kosten der Vorbehalts-Kostenarten mit allen Rechnungen,
+    ``nachberechnung['bisher']`` ihr Betrag in der ursprünglichen
+    Abrechnung, ``nachtraeglich`` die Zahlungen des Zeitraums, die erst
+    danach eingegangen sind -- nur sie werden hier angerechnet.
+    """
+    zeilen = [
+        ('Kosten neu berechnet:', pdf_stil.geld(neu), False, None),
+        ('Abzüglich bisher abgerechnet:',
+         '- ' + pdf_stil.geld(dec(nachberechnung['bisher'])), False, None),
+    ]
+    if nachtraeglich:
+        zeilen.append(('Abzüglich nachträglich eingegangene Zahlungen:',
+                       '- ' + pdf_stil.geld(nachtraeglich), False, None))
+    return zeilen
+
+
 def build_cover_page_elements(
     property_name,
     apartment_name,
@@ -98,8 +120,16 @@ def build_cover_page_elements(
     mieter_anschrift=None,
     vermieter_anschrift=None,
     girocode=(),
+    nachberechnung=None,
 ):
     """Blatt 1 als Liste von Flowables, mit Seitenumbruch am Ende.
+
+    Bei einer Nachberechnung (``nachberechnung``: bisher, neu, Kostenarten,
+    Datum des Originals) sprechen Betreff, Brief und Zahlenblock von ihr:
+    Abgezogen wird, was das Original schon abgerechnet hat, und nur die
+    danach eingegangenen Zahlungen -- keine Vorauszahlungen, die das
+    Original schon angerechnet hat. Ein Anschreiben des Vermieters spricht
+    von der Abrechnung selbst und bleibt dann außen vor.
 
     Args:
         property_name: Name des Objekts (etwa „Lindenstraße 12")
@@ -154,7 +184,9 @@ def build_cover_page_elements(
     elemente.append(Spacer(1, pdf_stil.XXL))
 
     # --- Betreff ---
-    elemente.append(Paragraph(f"Nebenkostenabrechnung {jahr}", saetze['Betreff']))
+    elemente.append(Paragraph(
+        f"Nachberechnung zur Nebenkostenabrechnung {jahr}" if nachberechnung
+        else f"Nebenkostenabrechnung {jahr}", saetze['Betreff']))
     elemente.append(Spacer(1, pdf_stil.S))
     elemente.append(Paragraph(
         f"{escape(property_name)} – {escape(apartment_name)}", saetze['Text']))
@@ -165,7 +197,20 @@ def build_cover_page_elements(
     elemente.append(Spacer(1, pdf_stil.XXL))
 
     # --- Der Brief, Körper ---
-    if anschreiben:
+    if nachberechnung:
+        erstellt = datetime.fromisoformat(
+            nachberechnung['ursprung_erstellt']).strftime('%d.%m.%Y')
+        arten = ', '.join(nachberechnung.get('kostenarten') or ())
+        koerper, gruss = (
+            f"{anrede(tenant_name, tenant_anrede)}\n\n"
+            f"in der Nebenkostenabrechnung vom {erstellt} für diesen Zeitraum "
+            f"hatten wir uns eine Nachberechnung vorbehalten, weil noch nicht "
+            f"alle Rechnungen vorlagen. Sie liegen jetzt vor. Anbei erhalten Sie "
+            f"die Nachberechnung für {arten}. Die Abrechnung vom {erstellt} "
+            f"bleibt im Übrigen unverändert; die Einzelheiten entnehmen Sie "
+            f"bitte der beigefügten Aufstellung.",
+            'Mit freundlichen Grüßen')
+    elif anschreiben:
         koerper, gruss = teile(anschreiben)
     else:
         koerper, gruss = (
@@ -187,13 +232,21 @@ def build_cover_page_elements(
         bezeichnung, farbe, betrag = 'Saldo:', None, NULL
 
     elemente.append(Spacer(1, pdf_stil.M))
-    anteil = [
-        Paragraph('Ihr Anteil an den Nebenkosten', saetze['Zwischentitel']),
-        Spacer(1, pdf_stil.M),
-        pdf_stil.summenblock([
+    if nachberechnung:
+        titel = 'Ihr Anteil laut Nachberechnung'
+        zeilen = nachberechnung_summen(total_amount, nachberechnung, prepaid_amount)
+    else:
+        titel = 'Ihr Anteil an den Nebenkosten'
+        zeilen = [
             ('Ihre Nebenkosten:', pdf_stil.geld(total_amount), False, None),
             ('Ihre Vorauszahlungen:', '- ' + pdf_stil.geld(prepaid_amount),
              False, None),
+        ]
+    anteil = [
+        Paragraph(titel, saetze['Zwischentitel']),
+        Spacer(1, pdf_stil.M),
+        pdf_stil.summenblock([
+            *zeilen,
             (bezeichnung, pdf_stil.geld(betrag), True, farbe),
         ], s, saetze, breite=300, ausrichtung='LEFT', schlicht=True),
     ]

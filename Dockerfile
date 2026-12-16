@@ -2,7 +2,7 @@
 # Index-Digest: dasselbe Abbild baut auf dem PC und auf dem Raspberry Pi bzw.
 # der Synology, und ein Bau von morgen nimmt dieselbe Basis wie heute.
 # python:3.11-slim (Debian trixie, Python 3.11.16), Stand 2026-09-30.
-FROM python:3.11-slim@sha256:e41613d42d4891e4930f79523f93f81bbc7632584ec65e36ab055f41a800b41e
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
