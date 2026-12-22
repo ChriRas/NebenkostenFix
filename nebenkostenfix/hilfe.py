@@ -50,7 +50,7 @@ KURZANLEITUNG = [
         'Unter „Mieter“ legen Sie für jede Wohnung den Mieter mit Einzugsdatum an. Zieht '
         'jemand aus, tragen Sie das Auszugsdatum ein und legen den neuen Mieter an.',
         'Im Kostenprofil jedes Mieters steht, wie er an jeder Kostenart beteiligt ist: nach '
-        'Wohnfläche, nach Personen, nach eigenem Zähler oder gar nicht.',
+        'Wohnfläche, nach Personen, nach Wohneinheiten, nach eigenem Zähler oder gar nicht.',
     ]),
     ('4. Rechnungen erfassen', [
         'Unter „Rechnungen & Belege“ erfassen Sie jede Rechnung des Jahres mit Kostenart, '

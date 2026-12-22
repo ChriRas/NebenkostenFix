@@ -72,6 +72,8 @@ ist derselbe.
   |                                                                 |
   |   'personen'       voller Betrag * eigene / alle Personentage   |
   |                                                                 |
+  |   'einheit'        anteilig * 1 / Zahl der aktiven Wohnungen    |
+  |                                                                 |
   |   'direkt'         ueber Zaehler -- zweites Bild unten          |
   |   'nur_allgemein'                                               |
   |                                                                 |
@@ -163,7 +165,7 @@ from nebenkostenfix.haushalt import VORGABE as HAUSHALT_VORGABE, personentage
 from nebenkostenfix.leerstand import EIGENNUTZUNG, GRUND_TEXT, LEERSTAND
 from nebenkostenfix.leerstand import Einheit as Leerstandseinheit
 from nebenkostenfix.leerstand import bilanzen as leerstandsbilanzen
-from nebenkostenfix.leerstand import unbelegte_flaechentage
+from nebenkostenfix.leerstand import unbelegte_flaechentage, unbelegte_tage
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
 from nebenkostenfix.nutzung import ablehnung as nutzungs_ablehnung
 from nebenkostenfix.nutzung import ist_abrechenbar, objektart
@@ -793,12 +795,14 @@ def pruefe_heizkosten_zuordnung(vorgang: Vorgang) -> list:
             betrag=euro_text(posten.betrag),
             beginn=posten.beginn.strftime('%d.%m.%Y'),
             ende=posten.ende.strftime('%d.%m.%Y'),
-            verteilung=(
-                'Sie wird nach dem im Kostenprofil vereinbarten Prozentsatz verteilt. '
-                'Beachten Sie § 2 HeizkostenV.'
-                if abrechnungsart_von(vorgang.profile, posten.kategorie) == 'prozent'
-                else f'Sie wird deshalb nach Wohnfläche auf alle {len(vorgang.wohnungen)} '
-                     'Wohnungen des Objekts verteilt.')))
+            verteilung={
+                'prozent': 'Sie wird nach dem im Kostenprofil vereinbarten Prozentsatz '
+                           'verteilt. Beachten Sie § 2 HeizkostenV.',
+                'einheit': 'Sie wird laut Kostenprofil nach Wohneinheiten zu gleichen '
+                           'Teilen auf die Wohnungen des Objekts verteilt.',
+            }.get(abrechnungsart_von(vorgang.profile, posten.kategorie),
+                  f'Sie wird deshalb nach Wohnfläche auf alle {len(vorgang.wohnungen)} '
+                  'Wohnungen des Objekts verteilt.')))
     return offen
 
 
@@ -1011,6 +1015,24 @@ def flaechen_pruefung(vorgang: Vorgang) -> tuple:
             ))
 
     return gesamt_qm, befunde
+
+
+def einheiten_pruefung(vorgang: Vorgang) -> tuple:
+    """Der Nenner der Umlage nach Wohneinheiten. Gibt (anzahl, befunde) zurueck.
+
+    Gezaehlt werden dieselben Wohnungen wie beim Flaechennenner: alle
+    aktiven, auch leere und selbst genutzte. Wohnflaechen braucht dieser
+    Schluessel nicht, ihr Fehlen ist hier kein Befund.
+    """
+    anzahl = sum(1 for w in vorgang.wohnungen if w.ist_aktiv)
+    if anzahl:
+        return anzahl, []
+    return anzahl, [(
+        'blocker',
+        f"Die Immobilie '{vorgang.immobilie_name}' hat keine aktive Wohnung. "
+        f"Eine Umlage nach Wohneinheiten ist damit nicht möglich. "
+        f"Setzen Sie mindestens eine Wohnung auf aktiv."
+    )]
 
 
 def nutzungs_pruefung(vorgang: Vorgang) -> tuple:
@@ -1867,8 +1889,8 @@ def _vermieterprozentanteil(vorgang, rechnung, von, bis):
 
 
 def _vermieteranteil(vorgang, kategorie_name, rechnung, anteiliger_betrag,
-                     gesamt_qm, von, bis, nur=None) -> Optional[dict]:
-    """Was von einer qm-Rechnung beim Vermieter bleibt -- oder ``None``.
+                     gesamt_qm, von, bis, nur=None, wohneinheiten=None) -> Optional[dict]:
+    """Was von einer Flaechen- oder Einheitenrechnung beim Vermieter bleibt -- oder ``None``.
 
     Der Nenner der Flaechenumlage ist die **volle** Gesamtflaeche; eine
     leerstehende Wohnung faellt nicht aus ihm heraus. Genau dadurch traegt der
@@ -1879,15 +1901,21 @@ def _vermieteranteil(vorgang, kategorie_name, rechnung, anteiliger_betrag,
     Gemessen wird im selben Fenster wie ``prorated_amount``, also in
     ``[von, bis)``. Damit gilt Zeile fuer Zeile: die Anteile aller Mieter plus
     der Vermieteranteil ergeben den anteiligen Rechnungsbetrag.
+
+    ``wohneinheiten`` ist die Zahl der Wohnungen bei der Umlage nach
+    Wohneinheiten. Dann wiegt jede Wohnung gleich, und ``gesamt_qm`` zaehlt
+    nicht.
     """
     laenge = tage(von, bis)
-    nenner = dec(gesamt_qm) * dec(laenge)
+    nach_einheiten = wohneinheiten is not None
+    nenner = dec(wohneinheiten if nach_einheiten else gesamt_qm) * dec(laenge)
     if nenner <= 0:
         return None
 
     bilanz = _leerstandsbilanz(vorgang, von, bis, nur)
-    leer = dec(unbelegte_flaechentage(bilanz, LEERSTAND))
-    eigen = dec(unbelegte_flaechentage(bilanz, EIGENNUTZUNG))
+    unbelegt = unbelegte_tage if nach_einheiten else unbelegte_flaechentage
+    leer = dec(unbelegt(bilanz, LEERSTAND))
+    eigen = dec(unbelegt(bilanz, EIGENNUTZUNG))
     if leer <= 0 and eigen <= 0:
         return None
 
@@ -1921,7 +1949,7 @@ def _vermieteranteil(vorgang, kategorie_name, rechnung, anteiliger_betrag,
         'rechnungsdatum': rechnungsdatum_angabe(rechnung.rechnungsdatum),
         'period': f"{rechnung.beginn.strftime('%d.%m.%Y')} - {rechnung.ende.strftime('%d.%m.%Y')}",
         'prorated_amount': runde(anteiliger_betrag),
-        'total_sqm': gesamt_qm,
+        **({'total_units': wohneinheiten} if nach_einheiten else {'total_sqm': gesamt_qm}),
         'leerstand_amount': leer_betrag,
         'eigennutzung_amount': eigen_betrag,
         'amount': leer_betrag + eigen_betrag,
@@ -3966,8 +3994,13 @@ def rechne(vorgang: Vorgang) -> dict:
 
     property_sqm, area_findings = flaechen_pruefung(vorgang)
     area_blocker = next((msg for status, msg in area_findings if status == 'blocker'), None)
+    # Wird nach Wohneinheiten umgelegt und braucht sonst nichts die Flaeche,
+    # waere "Anteil zu hoch" falsch: der Nenner sind dann die Wohnungen.
+    flaeche_entbehrlich = (
+        any(not r.wohnung_id and profiles.get(r.kategorie.id) == 'einheit' for r in invoices)
+        and not qm_relevante_rechnungen(invoices, profiles) and not heizrechnungen)
     for status, msg in area_findings:
-        if status == 'warning':
+        if status == 'warning' and not flaeche_entbehrlich:
             warnings.append(msg)
 
     # F-125: geschaetzter Preisfuss je (Kostenart, Zaehler) -> Rechnungszeitraeume
@@ -4204,6 +4237,24 @@ def rechne(vorgang: Vorgang) -> dict:
             anteil = _vermieteranteil(
                 vorgang, cat.name, inv, prorated_invoice_amount,
                 property_sqm, overlap_von, overlap_bis)
+            if anteil:
+                vermieter_positionen.append(anteil)
+
+        elif billing_type == 'einheit':
+            # Wie qm, nur mit Gewicht 1 je Wohnung. Die Flaechenpruefung gilt
+            # hier nicht: ohne Wohnflaechen geht dieser Schluessel trotzdem auf.
+            einheiten, befunde = einheiten_pruefung(vorgang)
+            if befunde:
+                raise BillingDataError(befunde[0][1])
+            tenant_cost = prorated_invoice_amount / dec(einheiten)
+            description = f"Umlage nach Wohneinheiten (1 von {einheiten} Wohnungen)"
+            rechenweg.extend(rechenweg_rechnungsbetrag(
+                inv.betrag, overlap_days, invoice_days, prorated_invoice_amount))
+            rechenweg.append(Schritt(
+                f"nach Wohneinheiten 1 von {einheiten}", dec(tenant_cost)))
+            anteil = _vermieteranteil(
+                vorgang, cat.name, inv, prorated_invoice_amount,
+                None, overlap_von, overlap_bis, wohneinheiten=einheiten)
             if anteil:
                 vermieter_positionen.append(anteil)
 
@@ -4590,7 +4641,7 @@ def rechne(vorgang: Vorgang) -> dict:
                     'description': description,
                     'cost': runde(tenant_cost)
                 })
-            elif billing_type in ('qm', 'prozent'):
+            elif billing_type in ('qm', 'einheit', 'prozent'):
                 sub_items.append({
                     'type': 'allgemein',
                     'description': description,
@@ -5054,12 +5105,18 @@ def pruefe(vorgang: Vorgang) -> dict:
     # Pruefklasse Flaechendaten (NK-027). Die Zaehlerschleife oben
     # ueberspringt jeden billing_type ausser direkt und nur_allgemein und
     # hat den qm-Fall darum nie gesehen.
+    nenner_befunde = []
     if qm_relevante_rechnungen(invoices, profiles):
-        _, area_findings = flaechen_pruefung(vorgang)
-        for status, message in area_findings:
+        nenner_befunde.append(
+            ('Wohnflaeche', 'Umlage nach Wohnfläche', flaechen_pruefung(vorgang)[1]))
+    if any(not r.wohnung_id and profiles.get(r.kategorie.id) == 'einheit' for r in invoices):
+        nenner_befunde.append(
+            ('Wohneinheiten', 'Umlage nach Wohneinheiten', einheiten_pruefung(vorgang)[1]))
+    for kategorie, art_text, befunde in nenner_befunde:
+        for status, message in befunde:
             checks.append({
-                'category': 'Wohnflaeche',
-                'meter_type': 'Umlage nach Wohnfläche',
+                'category': kategorie,
+                'meter_type': art_text,
                 'meter_number': None,
                 'meter_id': None,
                 'apartment': vorgang.wohnung.name,

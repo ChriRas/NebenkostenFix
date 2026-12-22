@@ -63,6 +63,7 @@ __all__ = [
     'belegte_tage',
     'bilanzen',
     'unbelegte_flaechentage',
+    'unbelegte_tage',
 ]
 
 #: Die Einheit war im ganzen Zeitraum vermietet -- kein Vermieteranteil.
@@ -195,3 +196,12 @@ def unbelegte_flaechentage(bilanzen_: Iterable[Bilanz], grund: str = None) -> fl
         for b in bilanzen_
         if grund is None or b.grund == grund
     )
+
+
+def unbelegte_tage(bilanzen_: Iterable[Bilanz], grund: str = None) -> int:
+    """Summe der unbelegten Tage -- wie oben, aber jede Wohnung wiegt gleich.
+
+    Der Zaehler bei der Umlage nach Wohneinheiten; der Nenner ist dort
+    ``Zahl der Wohnungen * Zeitraumlaenge``.
+    """
+    return sum(b.unbelegt for b in bilanzen_ if grund is None or b.grund == grund)

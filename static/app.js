@@ -4448,6 +4448,7 @@ async function openCostProfileModal(tenantId, tenantName) {
                 <select id="profile-cat-${cat.id}" title="Wie wird diese Kostenart umgelegt?" onchange="toggleProfilePercentage(${cat.id})">
                     <option value="qm" ${val === 'qm' ? 'selected' : ''}>Umlage nach Wohnfläche</option>
                     <option value="personen" ${val === 'personen' ? 'selected' : ''}>Umlage nach Personen</option>
+                    <option value="einheit" ${val === 'einheit' ? 'selected' : ''}>Umlage nach Wohneinheiten</option>
                     <option value="prozent" ${val === 'prozent' ? 'selected' : ''}>Umlage nach Prozentsatz</option>
                     <option value="direkt" ${val === 'direkt' ? 'selected' : ''}>Nach Verbrauch (eigener Zähler)</option>
                     <option value="nur_allgemein" ${val === 'nur_allgemein' ? 'selected' : ''}>Nur Anteil am Allgemeinverbrauch</option>
@@ -10388,6 +10389,7 @@ async function renderTenantOverview(propId) {
         'nur_allgemein': 'Allgemein',
         'qm': 'nach m²',
         'personen': 'nach Personen',
+        'einheit': 'nach Wohneinheiten',
         'prozent': 'nach Prozentsatz',
         'ignoriert': 'Ignoriert'
     };
@@ -10397,6 +10399,7 @@ async function renderTenantOverview(propId) {
         'nur_allgemein': DIAGRAMM_FARBE.blau,
         'qm': DIAGRAMM_FARBE.lila,
         'personen': DIAGRAMM_FARBE.gelb,
+        'einheit': DIAGRAMM_FARBE.blau,
         'prozent': DIAGRAMM_FARBE.gruen,
         'ignoriert': DIAGRAMM_FARBE.grau
     };
