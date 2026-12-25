@@ -4006,3 +4006,72 @@ def test_wohneinheitwanderung_laesst_profile_und_abrechnungen_gleich(tmp_path):
     assert stand["verweigert"]
     assert stand["noch_da"] == 1
     assert stand["zurueck"]
+
+
+# Die Migration baut tenant_cost_profiles neu auf. Darum liegen hier Zeilen
+# darin, auch eine nach Prozentsatz mit krummem Wert.
+CODE_EINSPIELEN_VOR_WOHNEINHEIT = """
+import json, os
+from pathlib import Path
+from sqlalchemy import text
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix import backup
+from nebenkostenfix.models import TenantCostProfile, db
+
+def zeilen():
+    return [dict(z) for z in db.session.execute(text(
+        "SELECT * FROM tenant_cost_profiles ORDER BY id")).mappings()]
+
+ordner = Path(os.environ['DATA_DIR']) / 'probe-sicherungen'
+with anwendung.app.app_context():
+    downgrade(revision="a3e9d7c1f480")
+    kats = [z[0] for z in db.session.execute(text(
+        "SELECT id FROM cost_categories WHERE betrkv_nr IN (13, 14) ORDER BY id"))]
+    db.session.execute(text(
+        "INSERT INTO properties (id, name, is_standalone) VALUES (551, 'Musterhaus', 0)"))
+    for nr in (5511, 5512):
+        db.session.execute(text(
+            "INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+            " VALUES (:id, 551, :name, 60, 1)"), {"id": nr, "name": f"W{nr}"})
+        db.session.execute(text(
+            "INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+            " VALUES (:id, :id, :name, '2020-01-01')"), {"id": nr, "name": f"Mieter {nr}"})
+    db.session.execute(text(
+        "INSERT INTO tenant_cost_profiles"
+        " (id, tenant_id, category_id, billing_type, percentage, heizkostenv_bestaetigt)"
+        " VALUES (5521, 5511, :a, 'prozent', 33.25, 0),"
+        " (5522, 5511, :b, 'personen', NULL, 0),"
+        " (5523, 5512, :a, 'ignoriert', NULL, 0),"
+        " (5524, 5512, :b, 'qm', NULL, 1)"), {"a": kats[0], "b": kats[1]})
+    db.session.commit()
+    vorher = zeilen()
+    archiv = backup.sicherung_erstellen(anwendung.app, ordner)
+    upgrade()
+    db.session.execute(text(
+        "UPDATE tenant_cost_profiles SET percentage = 50 WHERE id = 5521"))
+    db.session.execute(text("DELETE FROM tenant_cost_profiles WHERE id = 5524"))
+    db.session.commit()
+    verfaelscht = zeilen() != vorher
+    bericht = backup.sicherung_einspielen(anwendung.app, archiv)
+    stand = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    nachher = zeilen()
+    prozent = db.session.get(TenantCostProfile, 5521)
+    prozentprofil = [prozent.billing_type, str(prozent.percentage)]
+print(json.dumps({"stand": stand, "bericht": bericht, "vorher": vorher,
+                  "verfaelscht": verfaelscht, "nachher": nachher,
+                  "prozentprofil": prozentprofil}))
+"""
+
+
+def test_eine_sicherung_von_vor_der_wohneinheit_laesst_sich_einspielen(tmp_path):
+    """Ein Archiv von vor ``c8f3b6a2e915`` bringt alle Kostenprofile unverändert zurück."""
+    ergebnis = _lauf(CODE_EINSPIELEN_VOR_WOHNEINHEIT, tmp_path / "voreinheit.db", tmp_path)
+
+    assert ergebnis["bericht"]["alembic_revision"] == "a3e9d7c1f480"
+    assert ergebnis["stand"] == KOPFREVISION
+    assert ergebnis["bericht"]["schemastand_nachher"] == KOPFREVISION
+    assert ergebnis["verfaelscht"]
+    assert len(ergebnis["vorher"]) == 4
+    assert ergebnis["nachher"] == ergebnis["vorher"]
+    assert ergebnis["prozentprofil"] == ["prozent", "33.25"]

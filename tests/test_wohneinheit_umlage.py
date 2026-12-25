@@ -132,6 +132,19 @@ def test_gutschrift_wird_verteilt():
     assert rechne(welt)['landlord_share']['total_amount'] == Decimal('-151.23')
 
 
+@pytest.mark.parametrize('betrag, anteil', [('100.00', '33.33'), ('-100.00', '-33.33')])
+def test_rundung_je_mieter_verteilt_den_restcent_nicht(betrag, anteil):
+    """100,00 € auf drei vermietete Wohnungen: 3 × 33,33 € = 99,99 €.
+
+    Gerundet wird je Mieter. Der fehlende Cent wird keinem Mieter zugeschlagen
+    und erscheint auch nicht als Vermieteranteil.
+    """
+    alle = (A, B, replace(C, auszug=None))
+    welt = _haus(_rechnung(betrag), mieter=alle)
+    assert [_betrag(welt, m) for m in alle] == [Decimal(anteil)] * 3
+    assert rechne(welt)['landlord_share']['total_amount'] == 0
+
+
 @pytest.mark.parametrize('betrag', ['900.00', '-900.00'])
 def test_mieterwechsel_ohne_luecke_laesst_nichts_beim_vermieter(betrag):
     nachmieter = Mieter(id=4, name='Mieter D', einzug=date(2025, 7, 1), auszug=None,
