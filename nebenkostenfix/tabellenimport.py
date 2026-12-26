@@ -50,7 +50,7 @@ from pathlib import Path
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from nebenkostenfix import betrkv, zeit
+from nebenkostenfix import betrkv, doppelte_rechnung, zeit
 from nebenkostenfix.geld import GeldFehler, dec, runde
 
 MAX_ZEILEN = 5000
@@ -901,16 +901,23 @@ def _zeile_rechnungen(z, zu, felder, aufl, hinweise):
     wohnung_name = _pflicht_text(z, zu, felder['wohnung'], 100)
     wohnung = aufl.wohnung(haus, wohnung_name) if wohnung_name else None
     anbieter = aufl.anbieter_zu(_pflicht_text(z, zu, felder['anbieter'], 100))
-    gleich = CostInvoice.query.filter_by(
-        property_id=haus.id, category_id=kostenart.id, start_date=von, end_date=bis).all()
-    if any(r.amount == betrag and (r.invoice_number or '') == nummer for r in gleich):
-        hinweise.append('Eine gleiche Rechnung (Kostenart, Zeitraum, Betrag, Nummer) gibt es schon.')
-    db.session.add(CostInvoice(
+    rechnung = CostInvoice(
         property_id=haus.id, category_id=kostenart.id, amount=betrag,
         start_date=von, end_date=bis, rechnungsdatum=rechnungsdatum, invoice_number=nummer,
         provider_id=anbieter.id if anbieter else None,
         apartment_id=wohnung.id if wohnung else None,
-        description=_pflicht_text(z, zu, felder['beschreibung'], 1000)))
+        description=_pflicht_text(z, zu, felder['beschreibung'], 1000))
+    # Frühere Zeilen derselben Datei stehen schon in der Sitzung und zählen mit.
+    gleich = doppelte_rechnung.gleiche_im_bestand(rechnung)
+    if gleich:
+        hinweise.append(doppelte_rechnung.meldung(gleich))
+    # Der Import kennt keine Heizungsanlage und meldete schon immer auch gleiche
+    # Rechnungen, die sich nur in Wohnung oder Anlage unterscheiden. Das bleibt.
+    elif any(r.amount == betrag and (r.invoice_number or '') == nummer
+             for r in CostInvoice.query.filter_by(
+                 property_id=haus.id, category_id=kostenart.id, start_date=von, end_date=bis)):
+        hinweise.append('Eine gleiche Rechnung (Kostenart, Zeitraum, Betrag, Nummer) gibt es schon.')
+    db.session.add(rechnung)
     db.session.flush()
     aufl.angelegt['rechnungen'] += 1
 

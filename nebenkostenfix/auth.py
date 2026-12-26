@@ -1249,7 +1249,9 @@ def init_auth(app):
     def konto_passwort_aendern():
         """Eigenes Passwort wechseln (NK-127). Ohne das alte Passwort geht
         nichts: wer eine offene Sitzung uebernimmt, soll damit nicht den
-        Zugang dauerhaft uebernehmen koennen.
+        Zugang dauerhaft uebernehmen koennen. Darum enden mit dem alten
+        Passwort auch die Zugriffsschluessel des Kontos: einen anzulegen
+        verlangt nur die Sitzung. Die Antwort nennt ihre Anzahl.
         """
         user = current_user()
         if ohne_anmeldung_aktiv(app):
@@ -1272,6 +1274,7 @@ def init_auth(app):
         # #52: alle Geraete des Kontos abmelden. Diese Sitzung bleibt, auch
         # wenn sie mit einem Geraet begann.
         geraete.fuer_konto_loeschen(user.id)
+        schluessel_geloescht = zugriffsschluessel.fuer_konto_loeschen(user.id)
         session.pop(geraete.SITZUNG_KEY, None)
         db.session.commit()
         # Nur diese Sitzung kennt das neue Passwort: sie bekommt den neuen
@@ -1279,7 +1282,9 @@ def init_auth(app):
         # Anfrage (current_user). Erst nach dem Speichern, damit ein
         # gescheiterter Commit die eigene Sitzung nicht beendet.
         session[SESSION_PASSWORT_KEY] = neuer_stempel
-        return jsonify({'status': 'Passwort geändert'}), 200
+        _schluessel_protokollieren(app, user, schluessel_geloescht)
+        return jsonify({'status': 'Passwort geändert',
+                        'schluessel_geloescht': schluessel_geloescht}), 200
 
     @app.route('/api/anmeldung/aus', methods=['POST'])
     def anmeldung_ausschalten():
@@ -1412,6 +1417,14 @@ HUELLE_PASSWORT_PAGE = _seitenkopf('Passwort zurücksetzen') + """<form method="
 </form></body></html>"""
 
 
+def _schluessel_protokollieren(app, user: User, anzahl: int) -> None:
+    """Nach einem neuen Passwort: wie viele Zugriffsschluessel es mitnahm.
+    Nur Anzahl und Konto, kein Schluessel und kein Hash."""
+    if anzahl:
+        app.logger.info('Neues Passwort für Konto %s: %d Zugriffsschlüssel gelöscht.',
+                        user.username, anzahl)
+
+
 def _huelle_routen(app):
     """Routen der Windows-App (NK-079).
 
@@ -1450,11 +1463,15 @@ def _huelle_routen(app):
                 user.set_password(neu)
                 user.is_active = True
                 geraete.fuer_konto_loeschen(user.id)
+                geloescht = zugriffsschluessel.fuer_konto_loeschen(user.id)
                 db.session.commit()
                 anmeldeschutz.zuruecksetzen(_anmeldeschutz_ordner())
                 app.logger.info("Passwort in der App zurückgesetzt.")
+                _schluessel_protokollieren(app, user, geloescht)
+                hinweis = zugriffsschluessel.geloescht_text(geloescht)
                 meldung = ('<p class="ok">Passwort gespeichert. '
-                           '<a href="/login">Zur Anmeldung</a></p>')
+                           + (f'{html.escape(hinweis)} ' if hinweis else '')
+                           + '<a href="/login">Zur Anmeldung</a></p>')
         auswahl = ''.join(
             f'<option>{html.escape(k.username)}</option>' for k in konten)
         seite = HUELLE_PASSWORT_PAGE.replace('__KONTEN__', auswahl)
@@ -1498,10 +1515,14 @@ def _register_cli(app):
         # (Passwortstempel in current_user).
         user.set_password(password)
         geraete.fuer_konto_loeschen(user.id)
+        geloescht = zugriffsschluessel.fuer_konto_loeschen(user.id)
         db.session.commit()
         # Wer lokal das Passwort setzt, soll nicht an einer Sperre haengen.
         anmeldeschutz.zuruecksetzen(_anmeldeschutz_ordner())
+        _schluessel_protokollieren(app, user, geloescht)
         click.echo(f"Passwort von '{username}' geändert.")
+        if geloescht:
+            click.echo(zugriffsschluessel.geloescht_text(geloescht))
 
     @users_cli.command('list')
     def list_users():

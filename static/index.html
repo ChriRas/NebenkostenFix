@@ -625,6 +625,10 @@
                         </div>
                         <div class="karten-abschnitt-getrennt" id="konto-passwort-bereich">
                             <h4 class="abstand-unten-klein">Passwort ändern</h4>
+                            <p class="karten-text" id="konto-passwort-folge">
+                                Dabei werden Ihre Zugriffsschlüssel gelöscht. Programme, die einen benutzen,
+                                brauchen danach einen neuen.
+                            </p>
                             <div class="form-group">
                                 <label for="konto-alt">Altes Passwort</label>
                                 <input type="password" id="konto-alt" autocomplete="current-password">
@@ -638,6 +642,7 @@
                                 <input type="password" id="konto-neu2" autocomplete="new-password" minlength="10">
                             </div>
                             <button class="btn-primary" id="btn-konto-passwort"
+                                aria-describedby="konto-passwort-folge"
                                 onclick="passwortAendern()">Passwort ändern</button>
                         </div>
                         <div class="karten-abschnitt-getrennt" id="zweites-konto-bereich">

@@ -27,6 +27,10 @@ in app.py).
 Verwalten (anlegen, auflisten, widerrufen) geht nur mit Sitzung, also nur
 durch den Menschen in der Oberflaeche. Im offenen Modus (NK-198) gibt es
 keine Konten und darum keine Schluessel.
+
+Ein Schluessel endet mit dem Passwort seines Kontos: Wer es wechselt oder
+zuruecksetzt, loescht damit alle Schluessel des Kontos (``auth``), sonst
+behielte eine uebernommene Sitzung ueber einen selbst angelegten den Zugang.
 """
 
 from __future__ import annotations
@@ -330,6 +334,25 @@ def init_zugriffsschluessel(app, current_user, ohne_anmeldung_aktiv, fehltext_ko
         return jsonify({'status': 'widerrufen'}), 200
 
 
+def fuer_konto_loeschen(user_id: int) -> int:
+    """Neues Passwort: alle Schluessel des Kontos loeschen, liefert die Anzahl.
+    Der Aufrufer committet, zusammen mit seiner eigenen Aenderung (wie
+    ``geraete.fuer_konto_loeschen``)."""
+    return ApiSchluessel.query.filter_by(user_id=user_id).delete()
+
+
+def geloescht_text(anzahl: int) -> str:
+    """Was Kommandozeile und Huellenseite nach einem neuen Passwort dazu
+    sagen. Leer, wenn es keinen Schluessel gab."""
+    if not anzahl:
+        return ''
+    if anzahl == 1:
+        return ('1 Zugriffsschlüssel wurde gelöscht. Das Programm, das ihn benutzt, '
+                'braucht einen neuen.')
+    return (f'{anzahl} Zugriffsschlüssel wurden gelöscht. Programme, die einen davon '
+            'benutzen, brauchen einen neuen.')
+
+
 def alle_loeschen() -> int:
     """Fuer "Anmeldung ausschalten": ohne Konten keine Schluessel."""
     return ApiSchluessel.query.delete()
@@ -337,4 +360,5 @@ def alle_loeschen() -> int:
 
 __all__ = ['SCHLUESSEL_LESEN', 'SCHLUESSEL_ERFASSEN', 'NIE_PER_SCHLUESSEL', 'PRUEFEN',
            'im_kopf', 'anfrage_pruefen', 'aktueller', 'aelter_als_das_konto',
-           'init_zugriffsschluessel', 'alle_loeschen']
+           'init_zugriffsschluessel', 'fuer_konto_loeschen', 'geloescht_text',
+           'alle_loeschen']
