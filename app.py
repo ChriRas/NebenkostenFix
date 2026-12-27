@@ -294,6 +294,7 @@ import re
 import io
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from nebenkostenfix import zeit
 from nebenkostenfix import eichfrist
 from flask import Flask, jsonify, make_response, request, send_file
@@ -307,7 +308,8 @@ from dotenv import load_dotenv
 from nebenkostenfix.geld import NULL, runde
 from nebenkostenfix import betrkv
 from nebenkostenfix import abrechnungsart
-from nebenkostenfix.rechenkern import einheit_fuer
+from nebenkostenfix.rechenkern import einheit_fuer, ueberschneidende_rechnungen
+from nebenkostenfix import doppelte_rechnung
 from nebenkostenfix.betrkv import EINHEITEN_ZAEHLER
 from nebenkostenfix import hausgeld
 from nebenkostenfix import mieter_daten
@@ -3332,6 +3334,26 @@ def get_invoices():
         })
     return jsonify(result), 200
 
+def _dublettenhinweis(eingabe, felder, bisher=None):
+    """Hinweis auf eine gleiche Rechnung im Bestand: ``(Text, erst fragen?)``.
+
+    Gefragt wird nur, wer ``dublette_fragen`` mitschickt, also die Oberfläche;
+    sie bestätigt mit ``trotzdem``. Skripte und Programme mit
+    Zugriffsschlüssel kennen die Rückfrage nicht: für sie wird gespeichert wie
+    bisher, und der Text steht als ``hinweis`` in der Antwort.
+
+    ``bisher`` ist die Rechnung vor dem Ändern. Wem sie schon vorher glich,
+    der zählt nicht: eine bestätigte Dublette fragt nicht bei jeder Notiz neu.
+    """
+    if eingabe.wahrheit('trotzdem'):
+        return '', False
+    neu = SimpleNamespace(**felder, id=bisher.id if bisher else None)
+    bekannt = {r.id for r in doppelte_rechnung.gleiche_im_bestand(bisher)} if bisher else set()
+    text = doppelte_rechnung.meldung(
+        [r for r in doppelte_rechnung.gleiche_im_bestand(neu) if r.id not in bekannt])
+    return text, bool(text) and eingabe.wahrheit('dublette_fragen')
+
+
 @app.route('/api/invoices', methods=['POST'])
 def create_invoice():
     eingabe = Eingabe.aus_request()
@@ -3340,6 +3362,11 @@ def create_invoice():
 
     category = CostCategory.query.get_or_404(felder['category_id'])
     prop = Property.query.get_or_404(felder['property_id'])
+
+    # Vor der Ablage der Datei: eine Rückfrage hinterlässt nichts.
+    hinweis, fragen = _dublettenhinweis(eingabe, felder)
+    if fragen:
+        return jsonify({'error': f'{hinweis} Trotzdem speichern?', 'nachfrage': True}), 409
 
     document_path = None
     file = eingabe.datei('file')
@@ -3385,6 +3412,8 @@ def create_invoice():
     db.session.add(invoice)
     db.session.flush()
     antwort = {'id': invoice.id}
+    if hinweis:
+        antwort['hinweis'] = hinweis
     _datum_fuer_den_beleg(eingabe, invoice, antwort)
     db.session.commit()
     return jsonify(antwort), 201
@@ -3412,6 +3441,11 @@ def update_invoice(id):
 
     category = CostCategory.query.get_or_404(felder['category_id'])
     prop = Property.query.get_or_404(felder['property_id'])
+
+    # Vor der ersten Änderung und vor der Ablage der Datei.
+    hinweis, fragen = _dublettenhinweis(eingabe, felder, bisher=invoice)
+    if fragen:
+        return jsonify({'error': f'{hinweis} Trotzdem speichern?', 'nachfrage': True}), 409
 
     if invoice_document_id:
         invoice.invoice_document_id = invoice_document_id
@@ -3464,6 +3498,8 @@ def update_invoice(id):
     invoice.co2_emission_kg = felder['co2_emission_kg']
 
     antwort = {'id': invoice.id}
+    if hinweis:
+        antwort['hinweis'] = hinweis
     _datum_fuer_den_beleg(eingabe, invoice, antwort)
     db.session.commit()
     return jsonify(antwort), 200
@@ -3582,11 +3618,23 @@ def _abrechnungsauftrag(eingabe):
     Feld tenant_id. Erst werden alle vier Felder gelesen, dann der Bestand
     gefragt: ein krummes Datum nennt sein eigenes Feld, auch wenn die
     Mieter-ID ebenfalls nicht passt.
+
+    Ein Zeitraum mit Ende vor Beginn hat null Tage; daraus wurde eine
+    festgesetzte Abrechnung ueber 0,00 Euro. Dasselbe geschah bei einem Beginn
+    in der Zukunft, weil ``_gekuerztes_ende`` das Ende auf heute holt.
     """
     tenant_id = eingabe.ganzzahl('tenant_id', pflicht=True)
     start = eingabe.datum('start_date', pflicht=True)
     ende = eingabe.datum('end_date', pflicht=True)
     category_ids = eingabe.ganzzahlliste('category_ids')
+    if ende < start:
+        raise EingabeFehler(
+            f'Das Ende des Zeitraums ({ende:%d.%m.%Y}) liegt vor dem Beginn '
+            f'({start:%d.%m.%Y}). Bitte prüfen Sie die beiden Daten.', 'end_date')
+    if start > datetime.today().date():
+        raise EingabeFehler(
+            f'Der Zeitraum beginnt erst am {start:%d.%m.%Y}. Abrechnen lässt sich '
+            'nur bis heute.', 'start_date')
     mieter = db.session.get(Tenant, tenant_id)
     if mieter is None:
         raise EingabeFehler('Diesen Mieter gibt es nicht.', 'tenant_id')
@@ -3907,6 +3955,52 @@ def _pruefkachel(kategorie, art, status, blocking, message):
     }
 
 
+# So viele vertauschte Rechnungen nennt die Kachel einzeln, der Rest steht als
+# Zahl dahinter. Berichtigte fallen heraus, die naechste Vorpruefung zeigt
+# also die uebrigen.
+VERTAUSCHTE_RECHNUNGEN_MAX = 5
+
+
+def _vertauschte_rechnungen_tiles(tenant_id):
+    """Vorpruefungskachel zu Rechnungen, deren Ende vor dem Beginn liegt.
+
+    Anlegen, Aendern und Tabellenimport weisen sie ab, im Bestand koennen
+    aeltere stehen. Ein solcher Zeitraum hat null Tage, die Rechnung zaehlt
+    deshalb in keiner Abrechnung mit. Genannt wird jede des Hauses, auch die
+    einer anderen Wohnung oder eines anderen Jahres: welcher Zeitraum gemeint
+    war, weiss nur der Vermieter. Deshalb wird auch nichts selbst berichtigt.
+    """
+    from nebenkostenfix.rechenkern import euro_text
+
+    mieter = db.session.get(Tenant, tenant_id)
+    rechnungen = (CostInvoice.query
+                  .filter(CostInvoice.property_id == mieter.apartment.property_id,
+                          CostInvoice.end_date < CostInvoice.start_date)
+                  .order_by(CostInvoice.start_date, CostInvoice.id).all())
+    if not rechnungen:
+        return []
+
+    # Semikolon statt Komma, weil in den Betraegen Kommas stehen. Das Datum
+    # steht hinten: nach "€." erkennt warnungenBuendeln kein Satzende.
+    liste = '; '.join(
+        r.category.name
+        + (f' Nr. {r.invoice_number}' if r.invoice_number else '')
+        + f' über {euro_text(r.amount)} vom {r.start_date:%d.%m.%Y} bis {r.end_date:%d.%m.%Y}'
+        for r in rechnungen[:VERTAUSCHTE_RECHNUNGEN_MAX])
+    weitere = len(rechnungen) - VERTAUSCHTE_RECHNUNGEN_MAX
+    if weitere > 0:
+        liste += f' und {weitere} weitere'
+    if len(rechnungen) == 1:
+        anfang = 'Bei einer Rechnung dieses Hauses liegt das Ende vor dem Beginn, sie zählt'
+    else:
+        anfang = (f'Bei {len(rechnungen)} Rechnungen dieses Hauses liegt das Ende vor dem '
+                  'Beginn, sie zählen')
+    return [_pruefkachel(
+        'Rechnung', 'Ende vor Beginn', 'warning', False,
+        f'{anfang} in keiner Abrechnung mit: {liste}. '
+        'Berichtigen Sie den Zeitraum in der Rechnung.')]
+
+
 def _zeitraum_tiles(tenant_id, s_date, e_date, category_ids):
     """Vorpruefungskacheln zum Abrechnungszeitraum (R-FRIST-01, NK-054).
 
@@ -3968,6 +4062,25 @@ def _frist_tiles(e_date):
         'Frist', '§ 556 Abs. 3 BGB', 'warning', False, stand['warnung'])]
 
 
+def _doppelte_rechnungen_tiles(vorgang):
+    """Vorpruefungskacheln fuer doppelt erfasste Rechnungen, je Gruppe eine.
+
+    Nur was diesen Mieter treffen kann: Rechnungen seines Zeitraums, hausweit
+    oder fuer seine Wohnung. Bis sieben gemeinsame Tage meldet schon der
+    Rechenkern die Ueberschneidung; dann bleibt es bei dessen Kachel.
+    """
+    betroffen = {r.id: r for r in vorgang.rechnungen
+                 if not r.wohnung_id or r.wohnung_id == vorgang.wohnung.id}
+    zeilen = CostInvoice.query.filter(CostInvoice.id.in_(betroffen)).all()
+    return [_pruefkachel(
+        'Rechnungen', 'Doppelte Rechnung', 'warning', False,
+        'Diese Rechnungen sind gleich und werden einzeln abgerechnet, der Betrag '
+        f"zählt also mehrfach: {'; '.join(map(doppelte_rechnung.beschreibung, gruppe))}. "
+        'Ist es dieselbe Rechnung, löschen Sie die überzählige.')
+        for gruppe in doppelte_rechnung.gruppen(zeilen)
+        if not ueberschneidende_rechnungen(vorgang, [betroffen[r.id] for r in gruppe])]
+
+
 @app.route('/api/billing/preflight', methods=['POST'])
 def billing_preflight():
     eingabe = Eingabe.aus_request()
@@ -3985,13 +4098,16 @@ def billing_preflight():
     # Pruefklassen Zeitraum und Frist (R-FRIST-01/02, NK-054). Sie haengen
     # nicht am Rechenkern: der kennt keinen Datenbestand und kein Datum von
     # heute. Das Wissen "welche Abrechnungen gibt es schon" lebt hier.
+    # Ebenso Rechnungen, die der Rechenkern wegen null Tagen uebergeht.
+    result['checks'] = result['checks'] + _vertauschte_rechnungen_tiles(tenant_id)
     result['checks'] = (result['checks']
                         + _zeitraum_tiles(tenant_id, s_date, e_date, category_ids)
                         + _frist_tiles(e_date))
     if ueberlaenge:
         result['checks'].append(_pruefkachel(
             'Zeitraum', '§ 556 Abs. 3 BGB', 'warning', False, ueberlaenge))
-    statuses = [c['status'] for c in result['checks']]
+    result['checks'] += _doppelte_rechnungen_tiles(engine.vorgang)
+    statuses =[c['status'] for c in result['checks']]
     if 'warning' in statuses or 'no_data' in statuses:
         result['overall'] = 'warning'
     elif 'acceptable' in statuses:

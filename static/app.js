@@ -5739,12 +5739,13 @@ function closeAddReadingModal() { document.getElementById('reading-modal').class
 // NK-216: ein Stand unter dem vorigen, über dem folgenden oder ein zweiter
 // am selben Tag kommt mit 409 und einer Frage zurück. Wer bestätigt, schickt
 // dasselbe noch einmal mit `trotzdem`; wer abbricht, bekommt null.
-async function sendeMitNachfrage(url, method, formData) {
-    const res = await fetch(url, { method, body: formData });
+// Wer schon gesendet hat, reicht die Antwort als `erste` herein (saveInvoice).
+async function sendeMitNachfrage(url, method, formData, titel = 'Zählerstand prüfen', erste = null) {
+    const res = erste || await fetch(url, { method, body: formData });
     if (res.status !== 409) return res;
     const daten = await res.json().catch(() => ({}));
     if (!daten.nachfrage) return { ok: false, status: 409, json: async () => daten };
-    if (!await frage(daten.error, 'Trotzdem speichern', false, 'Zählerstand prüfen')) return null;
+    if (!await frage(daten.error, 'Trotzdem speichern', false, titel)) return null;
     formData.append('trotzdem', '1');
     return fetch(url, { method, body: formData });
 }
@@ -6842,10 +6843,15 @@ async function saveInvoice() {
     try {
         const url = invId ? `/api/invoices/${invId}` : '/api/invoices';
         const method = invId ? 'PUT' : 'POST';
-        const res = await fetch(url, {
+        // Gleicht sie einer vorhandenen, fragt der Server erst nach. Bei „Nein“
+        // bleibt der Dialog mit allen Eingaben und der gewählten Datei offen.
+        formData.append('dublette_fragen', '1');
+        let res = await fetch(url, {
             method: method,
             body: formData
         });
+        if (res.status === 409) res = await sendeMitNachfrage(url, method, formData, 'Rechnung prüfen', res);
+        if (!res) return;
         if(!res.ok) throw await serverFehler(res);
         const gespeichert = await res.json();
         // In „Alle Rechnungen“ bleibt die neue Rechnung gewählt.
@@ -7138,10 +7144,18 @@ async function passwortAendern() {
             body: JSON.stringify({ altes_passwort: alt, neues_passwort: neu })
         });
         if (!res.ok) throw await serverFehler(res);
-        showSuccess('Passwort geändert.');
+        // Mit dem alten Passwort enden die Zugriffsschlüssel des Kontos.
+        const anzahl = (await res.json()).schluessel_geloescht;
+        let meldung = 'Passwort geändert.';
+        if (anzahl === 1) meldung += ' 1 Zugriffsschlüssel wurde gelöscht.';
+        if (anzahl > 1) meldung += ` ${anzahl} Zugriffsschlüssel wurden gelöscht.`;
+        showSuccess(meldung);
         ['konto-alt', 'konto-neu', 'konto-neu2'].forEach(id =>
             document.getElementById(id).value = '');
+        // Auch ein eben angelegter, der noch in der Box steht, gilt nicht mehr.
+        if (anzahl > 0) zugriffsschluesselAusblenden();
         ladeKonten();
+        ladeZugriffsschluessel();
     } catch (e) {
         showError(meldungZu(e, 'Das Passwort konnte nicht geändert werden.'));
     }

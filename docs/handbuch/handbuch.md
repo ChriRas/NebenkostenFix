@@ -219,9 +219,11 @@ Die **Einstellungen** sind in Gruppen geteilt:
   „Lesen und erfassen“ zusätzlich neue Rechnungen mit Beleg, Zählerstände und Zahlungen;
   Vorhandenes ändert ein Schlüssel nicht, auch kein vereinbartes Soll; eine Serie legt ein Soll
   nur an, wenn für den Mieter noch keins vereinbart ist. Der Schlüssel wird nur einmal angezeigt.
-  Ein Programm mit Schlüssel sieht alle Daten; bei einem KI-Assistenten gehen sie an dessen Anbieter. Jedes Konto sieht alle Schlüssel und kann jeden widerrufen. Ein neues
-  Passwort lässt die Schlüssel bestehen: Wechseln Sie das Passwort wegen eines Verdachts, sehen
-  Sie auch die Liste durch und löschen Sie Schlüssel, die Sie nicht kennen. Spielen Sie eine
+  Ein Programm mit Schlüssel sieht alle Daten; bei einem KI-Assistenten gehen sie an dessen Anbieter. Jedes Konto sieht alle Schlüssel und kann jeden widerrufen. Ändern
+  Sie Ihr Passwort oder setzen Sie es zurück, werden die Schlüssel Ihres Kontos gelöscht;
+  Programme, die einen davon benutzen, brauchen danach einen neuen. Die Schlüssel des zweiten
+  Kontos bleiben bestehen: Wechseln Sie das Passwort wegen eines Verdachts, sehen Sie auch die
+  Liste durch und löschen Sie Schlüssel, die Sie nicht kennen. Spielen Sie eine
   ältere Sicherung ein, kommen auch Schlüssel zurück, die Sie danach gelöscht haben: Sehen Sie
   die Liste danach ebenfalls durch.
   Unter **Angemeldete Geräte** stehen die Rechner, auf denen die Desktop-App mit einem Server

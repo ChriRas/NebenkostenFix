@@ -25,13 +25,12 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.26.3: Korrekturen an Rechnungen, am Import aus Excel oder CSV und am Abmelden vom eigenen Server. Die Datenbank wandert nicht, Ihre gespeicherten Abrechnungen bleiben unverändert.
+Version 0.26.4: Korrekturen an Rechnungen, an der Abrechnungs-Vorschau und an den Zugriffsschlüsseln. Die Datenbank wandert nicht, Ihre gespeicherten Abrechnungen bleiben unverändert.
 
-- Behoben: Endet der Zeitraum einer Rechnung vor seinem Beginn, sagt es der Rechnungsdialog vor dem Speichern. Bisher fehlte die Rechnung ohne Hinweis in der Abrechnung. Bitte sehen Sie Ihre vorhandenen Rechnungen einmal durch.
-- Behoben: Der Import hält auch Zähler, Mieter, Anbieter und Kostenarten mit ähnlichen Namen auseinander, etwa „Firma 1-3“ und „Firma 13“. Passen mehrere, lehnt er die Zeile ab und nennt den Grund. Schon importierte Daten ändert das Update nicht.
-- Behoben: Nach einem Mieterwechsel zwischen ähnlich geschriebenen Namen rät der Import nicht mehr, wem eine Zahlung gehört.
-- Behoben: „Als Tabelle erfassen“ funktioniert auch, wenn zwei Immobilien gleich heißen.
-- Behoben: „Abmelden“ ohne Verbindung zum eigenen Server entfernt die gespeicherte Anmeldung auch bei Adressen mit Standard-Portnummer.
+- Behoben: Geben Sie dieselbe Rechnung ein zweites Mal ein, nennt der Rechnungsdialog die vorhandene und fragt nach. Bisher wurde der Betrag ohne Hinweis zweimal abgerechnet. Auch der Import aus Excel oder CSV weist darauf hin, wenn die Rechnungsnummer fehlt.
+- Behoben: Die Vorschau unter „Abrechnung frei erstellen“ nennt gespeicherte Rechnungen, die doppelt sind oder deren Zeitraum vor seinem Beginn endet. Berichtigen müssen Sie sie selbst.
+- Behoben: Einen Abrechnungszeitraum, der erst in der Zukunft beginnt, lehnt die App ab, statt über 0,00 € abzurechnen.
+- Behoben: Ändern Sie Ihr Passwort oder setzen Sie es zurück, löscht die App die Zugriffsschlüssel Ihres Kontos. Programme, die einen benutzen, brauchen danach einen neuen. Das Update selbst löscht keine.
 
 ## Produktmerkmale
 
