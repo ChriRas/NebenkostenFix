@@ -33,14 +33,14 @@ from nebenkostenfix import betrkv
 # Die einzige Stelle der Versionsnummer (x.y.z). Docker-Abbild, Windows-
 # Installer und GitHub-Release lesen sie von hier; jeder Merge nach main
 # braucht eine neue Nummer, sonst lehnt die CI den Pull Request ab.
-SOFTWARE_VERSION = '0.26.4'
+SOFTWARE_VERSION = '0.26.5'
 
 # Der Stand der rechtlichen Grundlage (BetrKV, HeizkostenV, CO2KostAufG),
 # gegen den die Rechenregeln geprüft sind. Wer eine Regel nach neuer
 # Rechtslage ändert, hebt diese Konstante im selben Zug mit. Seit NK-217 hebt
 # sie auch eine Änderung, die Zahlen einer Abrechnung ändert (NK-208, NK-213):
 # daran erkennt die Anwendung Abrechnungen nach älterem Stand.
-REGEL_VERSION = '2026-12-03'
+REGEL_VERSION = '2026-12-28'
 
 # NK-229 (R-DOC-03): was sich mit einem Regelstand an der Rechnung geändert
 # hat, in Worten für den Vermieter. Wer REGEL_VERSION hebt, trägt hier ein,
@@ -51,7 +51,9 @@ REGEL_AENDERUNGEN = {
                   'sind, und dort nach Personentagen; die Anteile aller Parteien ergeben zusammen '
                   'genau den Allgemeinverbrauch. Der Verbrauchsnachweis nennt die '
                   'Zählerstände genau an den Zeitraumgrenzen.',
-    # Drei Bauten seit 2026-10-06 ändern Zahlen; erst der letzte hob den Stand.
+    # Mehrere Bauten seit 2026-10-06 ändern Zahlen. Die beiden CO2-Regeln kamen
+    # erst nach dem Heben dazu, aber vor der ersten Veröffentlichung mit diesem
+    # Stand (0.24.0): Jede veröffentlichte Fassung mit 2026-12-03 rechnet sie.
     '2026-12-03': 'Hat eine Wohnung mehrere Zähler derselben Kostenart, etwa Kaltwasser in '
                   'Küche und Bad, zählt der Verbrauch aller zusammen; bisher zählte nur der '
                   'erste. Dasselbe gilt bei den Heizkosten nach HeizkostenV für mehrere '
@@ -59,7 +61,16 @@ REGEL_AENDERUNGEN = {
                   'Einheit zählt nicht mit, ein Hinweis nennt ihn. Rechnen Sie einen Zeitraum '
                   'in mehreren Teilabrechnungen mit verschiedenen Kostenarten ab, zählt jede '
                   'Vorauszahlung nur noch in einer davon: in der zuerst festgesetzten. '
-                  'Spätere Teilabrechnungen ziehen nur die übrigen Vorauszahlungen ab.',
+                  'Spätere Teilabrechnungen ziehen nur die übrigen Vorauszahlungen ab. '
+                  'CO2-Kosten einer Heizrechnung, die direkt der Wohnung zugeordnet ist, '
+                  'etwa bei einer Gasetagenheizung, werden nach dem Stufenmodell zwischen '
+                  'Vermieter und Mieter geteilt. Zeigt ein Mieter mit eigenem Energievertrag '
+                  'seine CO2-Kosten an, wird ihm der Vermieteranteil gutgeschrieben.',
+    '2026-12-28': '„Wird diesem Mieter nicht berechnet“ im Kostenprofil gilt jetzt auch für '
+                  'Rechnungen, die der Wohnung zugeordnet sind: Sie stehen mit 0,00 € auf der '
+                  'Abrechnung, bisher zahlte der Mieter sie voll. Eine Heizrechnung aus einem '
+                  'Zeitraum ohne Verbrauch wird nach Wohnfläche verteilt; bisher ließ sich die '
+                  'Abrechnung dann nicht erstellen.',
 }
 
 

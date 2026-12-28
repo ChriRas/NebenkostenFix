@@ -2727,13 +2727,17 @@ async function saveTenant() {
             formData.append('contract_file', fileInput.files[0]);
         }
         
-        const response = await fetch(url, {
+        // Wohnt dort zur selben Zeit schon jemand, fragt der Server erst nach.
+        // Bei „Nein“ bleibt der Dialog mit allen Eingaben offen.
+        formData.append('ueberschneidung_fragen', '1');
+        let response = await fetch(url, {
             method: method,
             body: formData
         });
-        
+        if (response.status === 409) response = await sendeMitNachfrage(url, method, formData, 'Mietzeit prüfen', response);
+        if (!response) return;
         if (!response.ok) throw await serverFehler(response);
-        
+
         closeAddTenantModal();
         fetchTenants();
     } catch (error) {
@@ -8416,8 +8420,9 @@ function warnungenBuendeln(warnungen) {
         const text = g.kats.length > 1
             ? g.text.replace(g.kats[0], () => g.kats.slice(0, -1).join(', ') + ' und ' + g.kats[g.kats.length - 1])
             : g.text;
-        // Satzende: Punkt nach zwei Zeichen, nicht nach „bzw.“ und Co.
-        const ende = /(?<=\S{2}\.)(?<!\b(?:bzw|ggf|Abs|Nr|vgl|ca|usw|inkl|evtl|z\.\s?B)\.)\s+(?=[A-ZÄÖÜ„])/;
+        // Satzende: Punkt nach zwei Zeichen, nicht nach „bzw.“ und Co. und
+        // nicht nach dem Titel in einem Namen („Dr. Muster“).
+        const ende = /(?<=\S{2}\.)(?<!\b(?:Dr|Prof|bzw|ggf|Abs|Nr|vgl|ca|usw|inkl|evtl|z\.\s?B)\.)\s+(?=[A-ZÄÖÜ„])/;
         const satzende = text.match(ende);
         const schnitt = satzende ? satzende.index : text.length;
         // F-132: was zu tun ist, steht sichtbar -- die Sätze in der

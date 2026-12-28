@@ -398,7 +398,7 @@ def test_altbestand_doppelt_angerechnet_ist_veraltet_und_die_vorschau_nennt_den_
     sie ist.
     """
     from nebenkostenfix import abrechnungsdaten
-    from nebenkostenfix.abrechnung_version import REGEL_AENDERUNGEN, REGEL_VERSION
+    from nebenkostenfix.abrechnung_version import REGEL_AENDERUNGEN
     from nebenkostenfix.models import db
     mieter_id, grundsteuer_id, muell_id, _ = _welt()
     with monkeypatch.context() as m:
@@ -414,8 +414,8 @@ def test_altbestand_doppelt_angerechnet_ist_veraltet_und_die_vorschau_nennt_den_
 
     details = auth_client.get(f'/api/billing/reports/{zweite_id}/details').get_json()
     assert details['veraltet'] is True
-    assert REGEL_AENDERUNGEN[REGEL_VERSION] in details['regelstand_aenderungen']
-    assert 'Vorauszahlung nur noch in einer davon' in REGEL_AENDERUNGEN[REGEL_VERSION]
+    assert REGEL_AENDERUNGEN['2026-12-03'] in details['regelstand_aenderungen']
+    assert 'Vorauszahlung nur noch in einer davon' in REGEL_AENDERUNGEN['2026-12-03']
 
     vorschau = auth_client.get(
         f'/api/billing/reports/{zweite_id}/korrektur/vorschau').get_json()

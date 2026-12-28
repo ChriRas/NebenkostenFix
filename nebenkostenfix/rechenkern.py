@@ -65,7 +65,8 @@ ist derselbe.
   |                                                                 |
   |   wohnung_id gesetzt (Rechnung gehoert einer Wohnung)           |
   |       fremde Wohnung -> Rechnung faellt raus                    |
-  |       eigene Wohnung -> 100 % des anteiligen Betrags            |
+  |       eigene Wohnung -> 100 % des anteiligen Betrags,           |
+  |                         ausser beim Profil 'ignoriert' (unten)  |
   |                                                                 |
   |   'qm'             blocker aus flaechen_pruefung -> BillingDataError
   |                    sonst anteilig * (Wohnflaeche / Gesamtflaeche)
@@ -75,7 +76,8 @@ ist derselbe.
   |   'direkt'         ueber Zaehler -- zweites Bild unten          |
   |   'nur_allgemein'                                               |
   |                                                                 |
-  |   'ignoriert'      0,00 EUR, Position bleibt trotzdem sichtbar  |
+  |   'ignoriert'      0,00 EUR, Position bleibt trotzdem sichtbar, |
+  |                    auch bei einer Rechnung der eigenen Wohnung  |
   |                                                                 |
   |      |                                                          |
   |      v                                                          |
@@ -96,7 +98,9 @@ ist derselbe.
 
 Eine Position mit 0,00 EUR verschwindet nicht immer: bei 'direkt',
 'ignoriert' und 'nur_allgemein' bleibt sie stehen. Ein Mieter soll sehen, dass
-die Kategorie bedacht wurde, statt sie im Bericht zu vermissen.
+die Kategorie bedacht wurde, statt sie im Bericht zu vermissen. 'ignoriert' ist
+ein Verzicht des Vermieters (D-46): Er gilt fuer Haus- und Wohnungsrechnungen
+gleich und erzeugt keine eigene Vermieterposition.
 
 Der Zaehlerweg -- 'direkt' und 'nur_allgemein'
 ----------------------------------------------
@@ -2870,6 +2874,17 @@ def anlagen_warmwasseranteil(anlage, gesamt_qm) -> tuple:
         return dec(0), str(fehler)
 
 
+def rechnungen_genannt(stille: Sequence[dict]) -> str:
+    """„Rechnung vom A bis B (Nummer X)“, bei mehreren „Rechnungen vom … und vom …“."""
+    teile = [
+        'vom ' + s['period'].replace(' - ', ' bis ')
+        + (f" (Nummer {s['invoice_number']})" if s['invoice_number'] else '')
+        for s in stille]
+    if len(teile) == 1:
+        return f'Rechnung {teile[0]}'
+    return f"Rechnungen {', '.join(teile[:-1])} und {teile[-1]}"
+
+
 def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
                   vermieter_positionen: list, *, zweck: str, ww_anteil,
                   wohnungen: list, ids: set, gesamt_qm,
@@ -2948,7 +2963,13 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
     masse_anteilig = NULL
     eigener_verbrauch = 0.0
     gesamtverbrauch = 0.0
-    ohne_staende = False
+    # Die Rechnungen ohne erfassten Verbrauch in ihrem Zeitraum und was der
+    # Mieter davon nach Flaeche traegt (steckt auch in ``flaechenanteil``).
+    # Solange eine andere Rechnung der Zeile erfasst ist, gilt „ganz nach
+    # Wohnflaeche“ nur fuer sie und nicht fuer die Zeile (D-48).
+    stille = []
+    flaeche_still = NULL
+    ersatz_still = []
     # § 9b (NK-051): welche Wechseldaten ohne Zwischenablesung blieben und
     # welche gelesen wurden -- fuer Ausweis und Warnung.
     ersatz_daten = []
@@ -2999,6 +3020,8 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
 
         summe_zaehler = sum(
             verbrauch(z, inv.beginn, inv.ende) for z in alle_zaehler)
+        erfasst = (not ohne_zaehler and not gemischte_masse
+                   and summe_zaehler > 0)
         # § 9b (NK-051, D-52): liegt ein Mietrand -- Einzug oder Auszug --
         # innerhalb des Rechnungszeitraums, misst nur eine **Zwischenablesung**
         # an diesem Datum die Grenze zwischen den Mietverhaeltnissen. Fehlt
@@ -3036,7 +3059,7 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
                 * float(time_fraction)
                 if eigene else 0.0
             )
-            ersatz_daten.extend(
+            (ersatz_daten if erfasst else ersatz_still).extend(
                 g.strftime('%d.%m.%Y') for g in fehlende)
         else:
             eigen = sum(
@@ -3046,11 +3069,7 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
         gesamtverbrauch += summe_zaehler
         eigener_verbrauch += eigen
 
-        erfasst = (not ohne_zaehler and not gemischte_masse
-                   and summe_zaehler > 0)
         if not erfasst:
-            ohne_staende = (ohne_staende or
-                            not (ohne_zaehler or gemischte_masse))
             # Kein erfasster Verbrauch heisst nicht: keine Verteilung. Die
             # Kosten sind angefallen und muessen getragen werden. Sie gehen
             # dann ganz nach Flaeche -- mit einer Warnung, denn dem Mieter
@@ -3071,6 +3090,21 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
             grundteil_anteilig, vorgang.wohnung.qm or 0, gesamt_qm)
         verbrauchsanteil += nach_verbrauch
         flaechenanteil += nach_flaeche
+        period = (f"{inv.beginn.strftime('%d.%m.%Y')} - "
+                  f"{inv.ende.strftime('%d.%m.%Y')}")
+        if not erfasst:
+            flaeche_still += nach_flaeche
+            stille.append({
+                'invoice_id': inv.id,
+                'invoice_number': inv.nummer,
+                'period': period,
+                # Abgelesen und nichts gezaehlt ist etwas anderes als nicht
+                # abgelesen: nur dort fehlt die Erfassung (§ 12 Abs. 1).
+                'abgelesen': all(
+                    tage_ohne_stand(z, inv.beginn, inv.ende_grenze) == 0
+                    and verbrauch(z, inv.beginn, inv.ende) == 0
+                    for z in alle_zaehler),
+            })
         # § 35a (R-35A-01): der Lohn wird getrennt wie der Betrag und folgt
         # dem Anteil des Mieters an der Masse ohne CO2 -- Lohn ist nie CO2.
         if inv.lohnanteil is not None and lohn_35a is not None:
@@ -3138,7 +3172,7 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
             'kostenart_text': heizung.bezeichnung(inv.heizkostenart)
                               if inv.heizkostenart else None,
             'provider_name': inv.versorger_name or None,  # NK-246: nichts erfinden
-            'period': f"{inv.beginn.strftime('%d.%m.%Y')} - {inv.ende.strftime('%d.%m.%Y')}",
+            'period': period,
             # R-DOC-01 Punkt 8: der Verweis auf den Beleg -- Name und Seiten
             # wie bei den uebrigen Zeilen (beleg_angabe haengt ", Seiten N"
             # an), damit die Belegliste je Rechnung dasselbe zeigen kann.
@@ -3172,6 +3206,13 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
     if not belege:
         return None
 
+    nichts_erfasst = len(stille) == len(belege)
+    if nichts_erfasst:
+        # Keine Rechnung ist erfasst: die ganze Zeile geht nach Flaeche, und
+        # der Grund steht an der Zeile, nicht an einzelnen Rechnungen.
+        ersatz_daten = ersatz_still
+        stille = []
+
     fehlgrund = None
     if ohne_zaehler:
         fehlgrund = heizung.OHNE_ZAEHLER.format(
@@ -3180,7 +3221,7 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
     elif gemischte_masse:
         fehlgrund = heizung.GEMISCHTE_MASSE.format(
             masse=' und '.join(gemischte_masse))
-    elif ohne_staende:
+    elif nichts_erfasst:
         fehlgrund = heizung.OHNE_STAENDE
 
     tenant_cost = verbrauchsanteil + flaechenanteil
@@ -3239,6 +3280,10 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
             f"{titel} nach {vorschrift}: {satz} % nach erfasstem "
             f"Verbrauch, {heizung.flaechenanteil(satz)} % nach Wohnfläche"
         )
+        if stille:
+            beschreibung += (
+                f"; {len(stille)} {'Rechnung' if len(stille) == 1 else 'Rechnungen'} "
+                "ohne erfassten Verbrauch ganz nach Wohnfläche")
         # § 9b (NK-051): blieben Wechseldaten ohne Zwischenablesung, sagt die
         # Zeile es -- der Ersatzmassstab ist kein stiller.
         if ersatz_daten:
@@ -3263,9 +3308,21 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
                     f"Grundkosten {heizung.flaechenanteil(satz)} % nach Wohnfläche "
                     f"({zahl_text(vorgang.wohnung.qm or 0)} von {zahl_text(gesamt_qm)} m²)"
                 ),
-                'cost': runde(flaechenanteil),
+                'cost': runde(flaechenanteil - flaeche_still),
             },
         ]
+        if stille:
+            # Eigener Posten: „Grundkosten 30 %“ darf nicht ueber einem Betrag
+            # stehen, in dem Rechnungen zu 100 % nach Flaeche stecken.
+            unterposten.append({
+                'type': 'heizung_ohne_verbrauch',
+                'description': (
+                    f"{rechnungen_genannt(stille)} ohne erfassten Verbrauch: "
+                    f"100 % nach Wohnfläche "
+                    f"({zahl_text(vorgang.wohnung.qm or 0)} von {zahl_text(gesamt_qm)} m²)"
+                ),
+                'cost': runde(flaeche_still),
+            })
 
     if co2_aufteilung:
         unterposten.append({
@@ -3380,6 +3437,10 @@ def _verteilzeile(vorgang: Vorgang, anlage, rechnungen: Sequence[Rechnung],
             'ersatzmassstab': (
                 {'daten': sorted(set(ersatz_daten))} if ersatz_daten else None),
             'rechnungen': belege,
+            # Nur im gemischten Fall (D-48): Ein Schluessel mit leerem Wert an
+            # jeder Zeile liesse jede gespeicherte Heizabrechnung in der
+            # Korrekturvorschau als geaendert erscheinen.
+            **({'rechnungen_ohne_verbrauch': stille} if stille else {}),
         },
     }
 
@@ -4109,6 +4170,11 @@ def rechne(vorgang: Vorgang) -> dict:
                 vermieter_positionen.append(anteil)
             if vorgang.wohnung.id != inv.wohnung_id:
                 continue  # Not for this apartment
+
+        # Der Verzicht des Vermieters (D-46) gilt auch fuer die Rechnung der
+        # eigenen Wohnung: 'ignoriert' laeuft in denselben Zweig wie bei einer
+        # Hausrechnung. Jedes andere Profil traegt die Wohnungsrechnung ganz.
+        if inv.wohnung_id and billing_type != 'ignoriert':
             tenant_cost = prorated_invoice_amount
             billing_type = 'direkt'
             is_apartment_direct = True
@@ -4744,6 +4810,21 @@ def rechne(vorgang: Vorgang) -> dict:
                     anlage=anlage.name,
                     verbrauch=heizung.VERBRAUCHSART[details['zweck']],
                 ))
+            # Einzelne Rechnungen ohne Verbrauch: der Hinweis nennt nur sie.
+            # Das Kuerzungsrecht steht nur dabei, wo die Ablesung fehlt.
+            stille = details.get('rechnungen_ohne_verbrauch', [])
+            for vorlage, betroffen in (
+                    (heizung.HINWEIS_RECHNUNG_OHNE_VERBRAUCH,
+                     [s for s in stille if s['abgelesen']]),
+                    (heizung.HINWEIS_RECHNUNG_NICHT_ABGELESEN,
+                     [s for s in stille if not s['abgelesen']])):
+                if betroffen:
+                    warnings.append(vorlage.format(
+                        anlage=anlage.name,
+                        verbrauch=heizung.VERBRAUCHSART[details['zweck']],
+                        zaehler=heizung.ZAEHLERART[details['zweck']],
+                        rechnungen=rechnungen_genannt(betroffen),
+                    ))
             # § 9b (NK-051): der Ersatzmassstab ist ausdruecklich gewaehlt --
             # die Warnung nennt die Anlage und die Wechseldaten ohne Ablesung.
             if details['ersatzmassstab']:
