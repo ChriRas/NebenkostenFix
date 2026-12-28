@@ -310,6 +310,7 @@ from nebenkostenfix import betrkv
 from nebenkostenfix import abrechnungsart
 from nebenkostenfix.rechenkern import einheit_fuer, ueberschneidende_rechnungen
 from nebenkostenfix import doppelte_rechnung
+from nebenkostenfix import mietverhaeltnis_doppelt
 from nebenkostenfix.betrkv import EINHEITEN_ZAEHLER
 from nebenkostenfix import hausgeld
 from nebenkostenfix import mieter_daten
@@ -350,7 +351,7 @@ from nebenkostenfix.kategorien import init_kategorien
 from flask_migrate import Migrate
 from contextlib import contextmanager
 from nebenkostenfix.validation import Eingabe, EingabeFehler, init_validation, kostenprofile
-from nebenkostenfix.zaehlerkette import ausserhalb_der_kette
+from nebenkostenfix.zaehlerkette import ausserhalb_der_kette, loeschen_verschiebt_den_wechsel
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
 from nebenkostenfix.fehler import init_fehlerbehandlung, protokoll
 from datetime import datetime, timedelta, date
@@ -1356,6 +1357,21 @@ def _mietzeit_pruefen(einzug, auszug, feld='move_out_date', zuruecknehmen=False)
         feld)
 
 
+def _ueberschneidungshinweis(eingabe, mieter, vorher=None):
+    """Hinweis auf gleichzeitige Mietverhältnisse der Wohnung: ``(Text, erst fragen?)``.
+
+    Dasselbe Muster wie ``_dublettenhinweis``: Gefragt wird nur, wer
+    ``ueberschneidung_fragen`` mitschickt, also die Oberfläche; sie bestätigt
+    mit ``trotzdem``. Alle anderen speichern wie bisher und finden den Text als
+    ``hinweis`` in der Antwort. ``vorher`` ist der Stand vor dem Ändern.
+    """
+    if eingabe.wahrheit('trotzdem'):
+        return '', False
+    text = mietverhaeltnis_doppelt.meldung(
+        mieter, mietverhaeltnis_doppelt.neue_ueberschneidungen(mieter, vorher))
+    return text, bool(text) and eingabe.wahrheit('ueberschneidung_fragen')
+
+
 # Der Mietername folgt der Spalte tenants.name (String(100)); SQLite setzt
 # die Laenge nicht durch, die Pruefung muss es tun.
 MIETERNAME_MAX = Tenant.__table__.c.name.type.length
@@ -1380,6 +1396,11 @@ def create_tenant():
         anschrift=_anschrift_aus(eingabe, 'anschrift'),
         zustellanschrift=_anschrift_aus(eingabe, 'zustellanschrift'),
     )
+    # Vor dem Speichern und vor der Ablage des Vertrags: eine Rückfrage
+    # hinterlässt nichts.
+    hinweis, fragen = _ueberschneidungshinweis(eingabe, new_tenant)
+    if fragen:
+        return jsonify({'error': f'{hinweis} Trotzdem speichern?', 'nachfrage': True}), 409
     db.session.add(new_tenant)
     db.session.flush() # get id
 
@@ -1389,7 +1410,10 @@ def create_tenant():
         new_tenant.contract_path = contract_path
 
     db.session.commit()
-    return jsonify({'message': 'Tenant created successfully', 'id': new_tenant.id}), 201
+    antwort = {'message': 'Tenant created successfully', 'id': new_tenant.id}
+    if hinweis:
+        antwort['hinweis'] = hinweis
+    return jsonify(antwort), 201
 
 @app.route('/api/tenants/<int:tenant_id>/export', methods=['GET'])
 def export_tenant(tenant_id):
@@ -1465,6 +1489,9 @@ def update_delete_tenant(id):
         return jsonify({'error': sperre}), 409
 
     eingabe = Eingabe.aus_request()
+    vorher = SimpleNamespace(
+        apartment_id=tenant.apartment_id, move_in_date=tenant.move_in_date,
+        move_out_date=tenant.move_out_date)
 
     if eingabe.vorhanden('name'):
         tenant.name = _name_beim_bearbeiten(eingabe, tenant.name, MIETERNAME_MAX)
@@ -1518,6 +1545,13 @@ def update_delete_tenant(id):
                     db.session.rollback()
                     raise
 
+    # Nach allen Prüfungen und vor der Ablage des Vertrags; bis zur
+    # Bestätigung ist nichts geändert.
+    hinweis, fragen = _ueberschneidungshinweis(eingabe, tenant, vorher)
+    if fragen:
+        db.session.rollback()
+        return jsonify({'error': f'{hinweis} Trotzdem speichern?', 'nachfrage': True}), 409
+
     vertrag = eingabe.datei('contract_file')
     alter_vertrag = neuer_vertrag = None
     if vertrag:
@@ -1535,7 +1569,10 @@ def update_delete_tenant(id):
     # Vertrag, und der muss dann noch da sein.
     if alter_vertrag and alter_vertrag != neuer_vertrag:
         _ersetzte_datei_loeschen(alter_vertrag)
-    return jsonify({'message': 'Tenant updated'}), 200
+    antwort = {'message': 'Tenant updated'}
+    if hinweis:
+        antwort['hinweis'] = hinweis
+    return jsonify(antwort), 200
 
 
 def _festschreiben_mit_neuer_datei(neuer_pfad):
@@ -2787,6 +2824,10 @@ def update_reading(id):
 @app.route('/api/readings/<int:id>', methods=['DELETE'])
 def delete_reading(id):
     reading = MeterReading.query.get_or_404(id)
+    # Hart, ohne nachfrage und trotzdem: der Verbrauch aenderte sich still.
+    absage = loeschen_verschiebt_den_wechsel(reading)
+    if absage:
+        return jsonify({'error': absage}), 409
     db.session.delete(reading)
     db.session.commit()
     return jsonify({'message': 'deleted'})
@@ -4068,17 +4109,46 @@ def _doppelte_rechnungen_tiles(vorgang):
     Nur was diesen Mieter treffen kann: Rechnungen seines Zeitraums, hausweit
     oder fuer seine Wohnung. Bis sieben gemeinsame Tage meldet schon der
     Rechenkern die Ueberschneidung; dann bleibt es bei dessen Kachel.
+
+    Die Liste steht mitten im Satz: nach "€." erkennt warnungenBuendeln kein
+    Satzende, und die Aufforderung stuende nicht unter "Was tun".
     """
     betroffen = {r.id: r for r in vorgang.rechnungen
                  if not r.wohnung_id or r.wohnung_id == vorgang.wohnung.id}
     zeilen = CostInvoice.query.filter(CostInvoice.id.in_(betroffen)).all()
     return [_pruefkachel(
         'Rechnungen', 'Doppelte Rechnung', 'warning', False,
-        'Diese Rechnungen sind gleich und werden einzeln abgerechnet, der Betrag '
-        f"zählt also mehrfach: {'; '.join(map(doppelte_rechnung.beschreibung, gruppe))}. "
-        'Ist es dieselbe Rechnung, löschen Sie die überzählige.')
+        f"Diese Rechnungen sind gleich: {'; '.join(map(doppelte_rechnung.beschreibung, gruppe))} "
+        '– sie werden einzeln abgerechnet, der Betrag zählt also mehrfach. '
+        'Löschen Sie die überzählige, wenn es dieselbe Rechnung ist.')
         for gruppe in doppelte_rechnung.gruppen(zeilen)
         if not ueberschneidende_rechnungen(vorgang, [betroffen[r.id] for r in gruppe])]
+
+
+def _mietverhaeltnis_tiles(vorgang):
+    """Vorpruefungskachel fuer gleichzeitige Mietverhaeltnisse der Wohnung.
+
+    Eine Kachel mit allen Paaren, die der Rechenkern nicht selbst meldet.
+    Geloeschte Mieter zaehlen mit, weil der Kern sie mitrechnet, stehen aber
+    ohne Namen da. Die Liste steht mitten im Satz, wie bei den Rechnungen.
+    """
+    paare = mietverhaeltnis_doppelt.im_abrechnungszeitraum(vorgang)
+    if not paare:
+        return []
+    beteiligte = {m.id for m1, m2, _, _ in paare for m in (m1, m2)}
+    namen = {t.id: mietverhaeltnis_doppelt.GESPERRT if t.gesperrt_bis else t.name
+             for t in Tenant.query.filter(Tenant.id.in_(beteiligte))}
+    liste = '; '.join(
+        f'{namen[m1.id]} und {namen[m2.id]} '
+        + (f'am {von:%d.%m.%Y}' if von == bis else f'vom {von:%d.%m.%Y} bis {bis:%d.%m.%Y}')
+        for m1, m2, von, bis in paare)
+    return [_pruefkachel(
+        'Mieter', 'Mehrere Mietverhältnisse', 'warning', False,
+        f'In {vorgang.wohnung.name} laufen mehrere Mietverhältnisse gleichzeitig: {liste} '
+        '– für diese Tage können dieselben Kosten doppelt abgerechnet werden. '
+        'Prüfen Sie, ob ein Auszugsdatum fehlt oder falsch ist. '
+        'Getrennte Verträge in einer Wohnung, etwa in einer WG, sind möglich; '
+        'dann muss die Verteilung der Kosten dazu passen.')]
 
 
 @app.route('/api/billing/preflight', methods=['POST'])
@@ -4107,7 +4177,8 @@ def billing_preflight():
         result['checks'].append(_pruefkachel(
             'Zeitraum', '§ 556 Abs. 3 BGB', 'warning', False, ueberlaenge))
     result['checks'] += _doppelte_rechnungen_tiles(engine.vorgang)
-    statuses =[c['status'] for c in result['checks']]
+    result['checks'] += _mietverhaeltnis_tiles(engine.vorgang)
+    statuses = [c['status'] for c in result['checks']]
     if 'warning' in statuses or 'no_data' in statuses:
         result['overall'] = 'warning'
     elif 'acceptable' in statuses:

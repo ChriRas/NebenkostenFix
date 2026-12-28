@@ -19,7 +19,7 @@ from nebenkostenfix.geld import NULL, dec, summe, text as geld_text
 from nebenkostenfix import pdf_stil
 from nebenkostenfix import pdf_uebersicht
 from nebenkostenfix import pdf_layout
-from nebenkostenfix.rechenkern import VERMIETERANTEIL_VORSATZ
+from nebenkostenfix.rechenkern import VERMIETERANTEIL_VORSATZ, rechnungen_genannt
 from nebenkostenfix.zeitraum import HINWEIS_TAGESKONVENTION
 from nebenkostenfix import marke
 from nebenkostenfix.abrechnung_version import SOFTWARE_VERSION, REGEL_VERSION
@@ -477,6 +477,14 @@ class PDFGenerator:
                     f"Verbrauch ({verbrauch}), "
                     f"{d.get('flaechenanteil_prozent')} % nach Wohnfläche.",
                     self.styles['TableCell']))
+                # Einzelne Rechnungen ohne Verbrauch in ihrem Zeitraum; alte
+                # Schnappschüsse kennen den Schlüssel nicht.
+                if d.get('rechnungen_ohne_verbrauch'):
+                    genannt = rechnungen_genannt(d['rechnungen_ohne_verbrauch'])
+                    elemente.append(Paragraph(
+                        f"Kein erfasster Verbrauch im Zeitraum der {escape(genannt)}: "
+                        "Diese Kosten gehen ganz nach Wohnfläche.",
+                        self.styles['TableCell']))
             else:
                 elemente.append(Paragraph(
                     "Verteilung nach § 7 Abs. 1 HeizkostenV: kein erfasster "

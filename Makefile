@@ -83,6 +83,8 @@ kern:
 	  tests/test_zaehler_einheit_rechnung.py \
 	  tests/test_teilabrechnung_vorauszahlung.py \
 	  tests/test_hausrechnung_einheit.py \
+	  tests/test_nicht_berechnet_wohnungsrechnung.py \
+	  tests/test_heizrechnung_ohne_verbrauch.py \
 	  -q --no-header \
 	  --cov=nebenkostenfix.rechenkern --cov-branch --cov-report=term-missing --cov-fail-under=95
 

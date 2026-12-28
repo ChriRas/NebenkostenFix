@@ -25,7 +25,9 @@ Rechnung über die Jahresgrenze zählt mit den Tagen im Jahr (NK-242).
 - **Frist**: Ende der Abrechnungsfrist nach § 556 Abs. 3 BGB.
 - **Prüfstand** (Schritt 5, NK-265): die Warnungen vor dem Festsetzen, je
   Befund ein Satz, was auffällt, einer, was zu tun ist, und das Ziel, an dem
-  es sich beheben lässt. Er blockiert nichts.
+  es sich beheben lässt. Er blockiert nichts. Zuerst nennt er gespeicherte
+  Rechnungen des Hauses, deren Ende vor dem Beginn liegt: sie haben null Tage
+  und zählen hier wie in der Abrechnung nirgends mit.
 - **Schätzquote** (im Prüfstand, § 9a HeizkostenV): je Heizungsanlage und
   Zweck, wie viel Fläche im Jahr ohne ordnungsgemäß erfassten Verbrauch ist;
   über 25 % sagt er, dass die App die dann verlangte Verteilung nur nach
@@ -93,7 +95,11 @@ def stand(property_id: int, jahr: int, heute: date | None = None) -> dict:
     vorjahr_von, vorjahr_bis = date(jahr - 1, monat, tag), von - timedelta(days=1)
 
     # --- Schritt 2: Kostenarten --------------------------------------------------
-    rechnungen = CostInvoice.query.filter_by(property_id=haus.id).all()
+    # Ein Zeitraum mit Ende vor Beginn hat null Tage. Solche Rechnungen aus dem
+    # Altbestand zählen nirgends mit, der Prüfstand nennt sie.
+    rechnungen, vertauschte = [], []
+    for r in CostInvoice.query.filter_by(property_id=haus.id).all():
+        (vertauschte if r.end_date < r.start_date else rechnungen).append(r)
     kostenarten = []
     for kat in CostCategory.query.order_by(CostCategory.name).all():
         diese = [r for r in rechnungen if r.category_id == kat.id
@@ -185,7 +191,7 @@ def stand(property_id: int, jahr: int, heute: date | None = None) -> dict:
         })
 
     frist = frist_status(bis, heute)
-    pruefstand = _pruefstand(haus, rechnungen, kostenarten, ablesungen, mieter,
+    pruefstand = _pruefstand(haus, rechnungen, vertauschte, kostenarten, ablesungen, mieter,
                              von, bis, vorjahr_von, vorjahr_bis)
     return {
         'property_id': haus.id, 'immobilie': haus.name, 'jahr': jahr,
@@ -266,9 +272,13 @@ def _schaetzquote(rechnungen, mieter, von, bis) -> list:
     return befunde
 
 
-def _pruefstand(haus, rechnungen, kostenarten, ablesungen, mieter,
+def _pruefstand(haus, rechnungen, vertauschte, kostenarten, ablesungen, mieter,
                 von, bis, vorjahr_von, vorjahr_bis) -> list:
-    """Die Warnungen vor dem Festsetzen (NK-265), in der Reihenfolge der Karte."""
+    """Die Warnungen vor dem Festsetzen (NK-265), in der Reihenfolge der Karte.
+
+    Davor stehen die Rechnungen aus ``vertauschte``: die Oberfläche zeigt nur
+    die ersten drei Meldungen offen.
+    """
     from nebenkostenfix.abrechnungsdaten import lade_zaehler
     from nebenkostenfix.leerstand import LEERSTAND, Einheit, bilanzen
     from nebenkostenfix.models import Payment
@@ -279,7 +289,20 @@ def _pruefstand(haus, rechnungen, kostenarten, ablesungen, mieter,
     def tag(d):
         return d.strftime('%d.%m.%Y')
 
-    befunde = _schaetzquote(rechnungen, mieter, von, bis)
+    # Ende vor Beginn: jede des Hauses, auch aus einem anderen Jahr. Welcher
+    # Zeitraum gemeint war, weiß nur der Vermieter.
+    befunde = []
+    for r in sorted(vertauschte, key=lambda r: (r.start_date, r.id)):
+        nummer = (r.invoice_number or '').strip()
+        befunde.append(_befund(
+            'ende_vor_beginn',
+            f'Bei der Rechnung „{r.category.name}“{f" Nr. {nummer}" if nummer else ""} über '
+            f'{euro_text(r.amount)} vom {tag(r.start_date)} bis {tag(r.end_date)} liegt das Ende '
+            'vor dem Beginn; sie zählt in keiner Abrechnung mit.',
+            'Berichtigen Sie den Zeitraum in der Rechnung.',
+            'rechnung', r.id))
+
+    befunde += _schaetzquote(rechnungen, mieter, von, bis)
 
     # €/m² gegen Vorjahr: die Kostenarten mit Sprung (NK-228), je Wohnfläche.
     flaeche = sum(Decimal(str(w.sqm or 0)) for w in haus.apartments if w.is_active)

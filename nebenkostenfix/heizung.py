@@ -112,6 +112,8 @@ __all__ = [
     'trenne_verbundene',
     'HINWEIS_ANTEIL',
     'HINWEIS_OHNE_VERBRAUCH',
+    'HINWEIS_RECHNUNG_OHNE_VERBRAUCH',
+    'HINWEIS_RECHNUNG_NICHT_ABGELESEN',
     'HINWEIS_OHNE_TRENNUNG',
     'ZEILENTITEL',
     'VORSCHRIFT',
@@ -256,6 +258,33 @@ HINWEIS_OHNE_VERBRAUCH = (
     "Wohnfläche verteilt. Eine Abrechnung ohne Verbrauchserfassung gibt dem "
     "Mieter nach § 12 Abs. 1 HeizkostenV das Recht, seinen Anteil um 15 vom "
     "Hundert zu kürzen. Tragen Sie die {zaehler} und ihre Ablesungen nach."
+)
+
+
+#: Nur **einzelne** Rechnungen der Anlage liegen in einem Zeitraum ohne
+#: Verbrauch (D-48, gemischter Fall): die uebrigen sind nach Verbrauch
+#: verteilt, der Hinweis gilt also nicht der ganzen Anlage. Die Anlage ist
+#: der erste Text in „…“ -- daran buendelt die Oberflaeche --, die Rechnungen
+#: stehen ohne Anfuehrungszeichen. Dieser Text gilt, wenn jeder Zaehler im
+#: Zeitraum abgelesen ist und nichts gezaehlt hat: Tatsache ohne Rechtssatz.
+HINWEIS_RECHNUNG_OHNE_VERBRAUCH = (
+    "Für die Heizungsanlage „{anlage}“ zeigen die {zaehler} keinen Verbrauch "
+    "im Zeitraum der {rechnungen}. Diese Kosten wurden deshalb ganz nach "
+    "Wohnfläche verteilt, die übrigen Rechnungen der Anlage nach Verbrauch "
+    "und Wohnfläche. Wurde in dieser Zeit doch etwas verbraucht, prüfen Sie "
+    "die Ablesungen der {zaehler}."
+)
+
+#: Derselbe Fall, aber mindestens ein Zaehler deckt den Zeitraum der Rechnung
+#: nicht mit Staenden ab: dort fehlt die Erfassung, und § 12 Abs. 1 kann
+#: greifen -- nur fuer diese Rechnung, darum ohne die Kennung der Anlage.
+HINWEIS_RECHNUNG_NICHT_ABGELESEN = (
+    "Für die Heizungsanlage „{anlage}“ ist der {verbrauch} nicht vollständig "
+    "abgelesen im Zeitraum der {rechnungen}. Diese Kosten wurden deshalb ganz "
+    "nach Wohnfläche verteilt, die übrigen Rechnungen der Anlage nach "
+    "Verbrauch und Wohnfläche. Fehlt die Erfassung, kann der Mieter seinen "
+    "Anteil nach § 12 Abs. 1 HeizkostenV um 15 vom Hundert kürzen, hier nur "
+    "für diese Kosten. Tragen Sie die fehlenden Ablesungen der {zaehler} nach."
 )
 
 

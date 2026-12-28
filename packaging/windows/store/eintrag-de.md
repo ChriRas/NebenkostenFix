@@ -25,12 +25,13 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.26.4: Korrekturen an Rechnungen, an der Abrechnungs-Vorschau und an den Zugriffsschlüsseln. Die Datenbank wandert nicht, Ihre gespeicherten Abrechnungen bleiben unverändert.
+Version 0.26.5: Korrekturen an der Abrechnung, an Mietzeiten und am Zählerwechsel. Die Datenbank wandert nicht. Ihre festgesetzten Abrechnungen bleiben unverändert, zeigen aber den Hinweis „Nach älterem Regelstand erstellt“, weil sich zwei Rechenregeln geändert haben.
 
-- Behoben: Geben Sie dieselbe Rechnung ein zweites Mal ein, nennt der Rechnungsdialog die vorhandene und fragt nach. Bisher wurde der Betrag ohne Hinweis zweimal abgerechnet. Auch der Import aus Excel oder CSV weist darauf hin, wenn die Rechnungsnummer fehlt.
-- Behoben: Die Vorschau unter „Abrechnung frei erstellen“ nennt gespeicherte Rechnungen, die doppelt sind oder deren Zeitraum vor seinem Beginn endet. Berichtigen müssen Sie sie selbst.
-- Behoben: Einen Abrechnungszeitraum, der erst in der Zukunft beginnt, lehnt die App ab, statt über 0,00 € abzurechnen.
-- Behoben: Ändern Sie Ihr Passwort oder setzen Sie es zurück, löscht die App die Zugriffsschlüssel Ihres Kontos. Programme, die einen benutzen, brauchen danach einen neuen. Das Update selbst löscht keine.
+- Behoben: „Wird diesem Mieter nicht berechnet“ gilt jetzt auch für Rechnungen, die der Wohnung zugeordnet sind. Bisher zahlte der Mieter sie voll.
+- Behoben: Eine Heizrechnung aus einer Zeit ohne Verbrauch, etwa für eine Wartung im Juli, verhindert die Abrechnung nicht mehr. Sie wird nach Wohnfläche verteilt.
+- Behoben: Wohnt in einer Wohnung zur selben Zeit schon jemand, fragt die App beim Speichern eines Mieters nach. So fällt ein vergessenes Auszugsdatum auf.
+- Behoben: Endstand und Anfangsstand eines Zählerwechsels lassen sich nicht mehr einzeln löschen. Bisher stimmte danach der Verbrauch nicht mehr.
+- Behoben: „Jahr abrechnen“ bricht nicht mehr ab, wenn bei einer alten Rechnung das Ende des Zeitraums vor dem Beginn liegt, und nennt diese Rechnung.
 
 ## Produktmerkmale
 

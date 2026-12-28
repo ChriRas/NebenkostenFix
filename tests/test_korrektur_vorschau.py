@@ -217,13 +217,15 @@ def test_jeder_regelstand_erklaert_seine_aenderung():
 
 
 def test_regelstand_2026_12_03_nennt_alle_zahlenaenderungen_seit_dem_vorigen():
-    """Zwischen 2026-10-06 und 2026-12-03 änderten drei Bauten Zahlen.
+    """Zwischen 2026-10-06 und der Veröffentlichung mit 2026-12-03 änderten
+    fünf Bauten Zahlen.
 
     Mehrere Zähler derselben Kostenart in einer Wohnung zählen zusammen,
     ebenso mehrere Heizungs- oder Warmwasserzähler nach HeizkostenV, und
-    Teilabrechnungen rechnen jede Vorauszahlung nur einmal an. Erst der
-    letzte Bau hob den Regelstand; der Hinweis „Nach älterem Regelstand
-    erstellt“ muss trotzdem alle drei nennen.
+    Teilabrechnungen rechnen jede Vorauszahlung nur einmal an. Dazu kommen
+    die CO2-Aufteilung bei Heizrechnungen einer Wohnung und die Erstattung
+    bei eigenem Energievertrag. Der Hinweis „Nach älterem Regelstand
+    erstellt“ muss alle nennen.
     """
     text = REGEL_AENDERUNGEN['2026-12-03']
     assert 'Vorauszahlung' in text
@@ -232,6 +234,31 @@ def test_regelstand_2026_12_03_nennt_alle_zahlenaenderungen_seit_dem_vorigen():
     # Die Oberfläche sagt „festgesetzt“, nicht „festgeschrieben“.
     assert 'zuerst festgesetzten' in text
     assert 'festgeschrieben' not in text
+    assert 'Stufenmodell' in text
+    assert 'eigenem Energievertrag' in text
+
+
+def test_regelstand_2026_12_28_nennt_seine_aenderungen():
+    text = REGEL_AENDERUNGEN['2026-12-28']
+    assert '„Wird diesem Mieter nicht berechnet“' in text
+    assert 'der Wohnung zugeordnet' in text
+    assert 'Heizrechnung aus einem Zeitraum ohne Verbrauch' in text
+    # Die CO2-Regeln rechnet schon jede veröffentlichte Fassung mit 2026-12-03.
+    assert 'CO2' not in text
+
+
+def test_abrechnung_nach_2026_12_03_zeigt_nur_die_neuen_aenderungen(auth_client, app_ctx):
+    """Eine Abrechnung mit dem vorigen Regelstand trägt den Hinweis „Nach
+    älterem Regelstand erstellt“ und nennt nur, was seitdem dazukam."""
+    mieter_id, _, _ = _welt(app_ctx)
+    bericht_id = _finalisiere(auth_client, mieter_id).id
+    _bericht(bericht_id).aktuelle_version.regel_version = '2026-12-03'
+    db.session.commit()
+
+    assert _kennzeichen(auth_client, bericht_id) == (True, True)
+    details = auth_client.get(f'/api/billing/reports/{bericht_id}/details').get_json()
+    assert details['regelstand_aenderungen'][0] == REGEL_AENDERUNGEN['2026-12-28']
+    assert REGEL_AENDERUNGEN['2026-12-03'] not in details['regelstand_aenderungen']
 
 
 def test_veraltete_abrechnung_nennt_die_aenderungen_seitdem(auth_client, app_ctx):
