@@ -125,6 +125,34 @@ def test_fehlende_flaeche_einer_anderen_wohnung_warnt_nur_wenn_sie_zaehlt():
     assert any('fehlt die Wohnfläche' in w for w in rechne(gemischt)['warnings'])
 
 
+def test_fehlende_flaeche_warnt_bei_wohnungen_mit_eigener_heizrechnung():
+    """Die CO2-Stufe der Etagenheizungen braucht die Flächen weiterhin.
+
+    Zwei Wohnungen mit je 950 kg CO2: bei 50 + 50 m² sind es 19 kg/m²
+    (Stufe 3). Fehlt die Fläche der Nachbarwohnung, zählt sie als 0, es
+    werden 38 kg/m² (Stufe 7). Dann muss die Warnung stehen bleiben, auch
+    wenn die Hausrechnung nach Wohneinheiten umgelegt wird.
+    """
+    def ergebnis(flaeche_nachbar):
+        haus = _haus(flaechen=(50.0, flaeche_nachbar), mieter=(A, B))
+        heizrechnungen = tuple(
+            Rechnung(id=10 + w.id, kategorie=HEIZUNG, betrag=Decimal('1200.00'),
+                     beginn=BEGINN, ende=ENDE, wohnung_id=w.id, nummer=f'G-{w.id}',
+                     co2_emission_kg=Decimal('950'), co2_kosten=Decimal('60.00'))
+            for w in haus.wohnungen)
+        return rechne(replace(haus, rechnungen=haus.rechnungen + heizrechnungen))
+
+    def flaechenwarnungen(ergebnis):
+        return [w for w in ergebnis['warnings'] if 'fehlt die Wohnfläche' in w]
+
+    vollstaendig, lueckenhaft = ergebnis(50.0), ergebnis(None)
+
+    assert vollstaendig['co2']['stufe'] == 3
+    assert flaechenwarnungen(vollstaendig) == []
+    assert lueckenhaft['co2']['stufe'] == 7
+    assert len(flaechenwarnungen(lueckenhaft)) == 1
+
+
 def test_gutschrift_wird_verteilt():
     welt = _haus(_rechnung('-900.00'))
     assert _betrag(welt, A) == Decimal('-300.00')

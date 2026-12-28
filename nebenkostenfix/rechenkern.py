@@ -3996,9 +3996,11 @@ def rechne(vorgang: Vorgang) -> dict:
     area_blocker = next((msg for status, msg in area_findings if status == 'blocker'), None)
     # Wird nach Wohneinheiten umgelegt und braucht sonst nichts die Flaeche,
     # waere "Anteil zu hoch" falsch: der Nenner sind dann die Wohnungen.
+    # Die CO2-Stufe gesondert versorgter Wohnungen teilt durch ihre Flaechen.
     flaeche_entbehrlich = (
         any(not r.wohnung_id and profiles.get(r.kategorie.id) == 'einheit' for r in invoices)
-        and not qm_relevante_rechnungen(invoices, profiles) and not heizrechnungen)
+        and not qm_relevante_rechnungen(invoices, profiles) and not heizrechnungen
+        and co2_direkt is None)
     for status, msg in area_findings:
         if status == 'warning' and not flaeche_entbehrlich:
             warnings.append(msg)
