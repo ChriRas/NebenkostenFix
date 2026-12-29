@@ -224,7 +224,8 @@ def test_auswahlliste_bietet_genau_die_fuenf_arten():
     anfang = quelle.index('<select id="profile-cat-')
     ende = quelle.index('</select>', anfang)
     angeboten = set(re.findall(r'<option value="([^"]*)"', quelle[anfang:ende]))
-    assert angeboten == GUELTIG, (
+    # Der leere Wert ist „Standard“: kein eigener Eintrag (#88).
+    assert angeboten == GUELTIG | {''}, (
         f'Die Auswahlliste der Kostenprofile bietet {sorted(angeboten)}, '
         f'gueltig sind {sorted(GUELTIG)} (abrechnungsart.ARTEN).'
     )

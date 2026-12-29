@@ -135,6 +135,8 @@ ROUTEN_INVENTAR = frozenset({
     'get_categories',
     'create_category',
     'update_category',
+    'get_category_eintraege',
+    'reset_category_eintraege',
     'delete_category',
     'get_nummernvorschlaege',
     'datei_ausliefern',

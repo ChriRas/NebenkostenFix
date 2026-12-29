@@ -516,8 +516,13 @@
                             Sie bekommen Abrechnungen, deren Kostenarten anders heißen als
                             der Katalog. Legen Sie sie hier unter ihrem eigenen Namen an —
                             die Nummer aus § 2 BetrKV entscheidet, wie gerechnet wird.
-                            Umbenennen geht jederzeit; Nummer, Umlage und Zähler frieren
-                            ein, sobald eine Rechnung oder ein Zähler daran hängt.
+                            Name und Standard-Umlageschlüssel lassen sich jederzeit ändern;
+                            Nummer und Zähler frieren ein, sobald eine Rechnung oder ein
+                            Zähler daran hängt.
+                        </p>
+                        <p class="karten-text">
+                            Der Standard-Umlageschlüssel gilt für jeden Mieter, bei dem im
+                            Kostenprofil nichts anderes eingetragen ist.
                         </p>
                         <button class="btn-primary" onclick="openKategorieModal()"><i class="ph ph-plus" aria-hidden="true"></i> Kostenart anlegen</button>
                         <button class="btn-secondary" onclick="openHausgeldModal()"><i class="ph ph-calculator" aria-hidden="true"></i> Hausgeldabrechnung prüfen</button>
@@ -527,6 +532,7 @@
                                     <tr>
                                         <th>Name</th>
                                         <th>Nummer</th>
+                                        <th>Standard-Umlageschlüssel</th>
                                         <th>Zähler</th>
                                         <th class="text-right">Rechnungen</th>
                                         <th class="spalte-knopf"></th>
@@ -2095,8 +2101,11 @@
             <div class="modal-body rollbereich">
                 <p class="karten-text">
                     Legen Sie je Kostenart den Umlageschlüssel <button type="button" class="begriff-hilfe" aria-label="Begriff erklären" data-begriff="umlageschluessel"><i class="ph ph-question" aria-hidden="true"></i></button> fest: wie dieser Mieter an
-                    der Kostenart beteiligt ist.
+                    der Kostenart beteiligt ist. „Standard“ übernimmt, was unter Einstellungen →
+                    Kostenarten festgelegt ist, auch wenn es sich dort später ändert.
                 </p>
+                <button type="button" class="btn-secondary" onclick="profilAufStandard()">Alle auf Standard zurücksetzen</button>
+                <p id="profile-standard-hinweis" class="text-muted" role="status" hidden></p>
                 <form id="cost-profile-form" onsubmit="event.preventDefault(); saveCostProfile()">
                     <input type="hidden" id="profile-tenant-id">
                     <div id="cost-profile-categories" style="display: flex; flex-direction: column; gap: 16px;">
@@ -2234,11 +2243,41 @@
                 <div class="form-group">
                     <label><input type="checkbox" id="kategorie-zaehler"> Eigener Zähler (Umlage nach Verbrauch)</label>
                 </div>
+                <div class="form-group">
+                    <label for="kategorie-standard">Standard-Umlageschlüssel</label>
+                    <select id="kategorie-standard" onchange="standardZaehlerHinweis()">
+                        <option value="qm">Umlage nach Wohnfläche</option>
+                        <option value="personen">Umlage nach Personen</option>
+                        <option value="einheit">Umlage nach Wohneinheiten</option>
+                        <option value="direkt">Nach Verbrauch (eigener Zähler)</option>
+                        <option value="nur_allgemein">Nur Anteil am Allgemeinverbrauch</option>
+                    </select>
+                    <small class="feld-hilfe">Gilt in allen Häusern für jeden Mieter ohne eigenen Eintrag im Kostenprofil, auch für frühere Zeiträume, die noch nicht abgerechnet sind. Festgesetzte Abrechnungen ändern sich nicht.</small>
+                    <p id="kategorie-standard-zaehler" class="warnkasten" role="status" hidden>Dieser Umlageschlüssel braucht Zähler. In einem Haus ohne passende Zähler zahlen die Mieter für diese Kostenart sonst 0,00 €.</p>
+                </div>
                 <p id="kategorie-sperre" class="text-muted" hidden></p>
                 <div class="modal-footer">
                     <button class="btn-secondary" onclick="closeKategorieModal()">Abbrechen</button>
                     <button class="btn-primary" onclick="saveKategorie()">Speichern</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Eigene Einträge der Mieter auf den Standard zurücksetzen (#88) -->
+    <div class="modal-overlay" id="eintraege-modal">
+        <div class="modal glass-panel dialog-mittel">
+            <div class="modal-header">
+                <h2>Auf Standard zurücksetzen: <span id="eintraege-kostenart"></span></h2>
+                <button class="btn-icon" aria-label="Schließen" onclick="closeEintraegeModal()"><i class="ph ph-x"></i></button>
+            </div>
+            <div class="modal-body rollbereich">
+                <p class="karten-text" id="eintraege-text"></p>
+                <div id="eintraege-liste"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn-secondary" onclick="closeEintraegeModal()">Nichts ändern</button>
+                <button type="button" class="btn-primary" id="eintraege-knopf" onclick="eintraegeZuruecksetzen()">Ausgewählte zurücksetzen</button>
             </div>
         </div>
     </div>

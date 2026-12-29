@@ -370,7 +370,7 @@ EIGENES_PROFIL = 'Laut seinem Kostenprofil zahlt der Mieter daran einen Anteil.'
 #: Dasselbe, wenn nur das Kostenprofil eines anderen Mieters im Haus sie umlegt.
 NACHBARPROFIL = ('Andere Mieter im Haus zahlen laut ihrem Kostenprofil daran einen Anteil; '
                  'dieser Mieter hat dafür kein eigenes Kostenprofil und zahlt deshalb nach '
-                 'Wohnfläche mit.')
+                 'dem Standard-Umlageschlüssel mit.')
 #: Der Schluss bei genau einer Kostenart ohne Rechnung.
 SCHLUSS_EINZAHL = ('Kommt die Rechnung noch, warten Sie mit der Abrechnung. Fällt die Kostenart '
                    'nicht an, stellen Sie sie im Kostenprofil dieses Mieters auf „Wird diesem '
@@ -497,7 +497,7 @@ def test_eigenes_und_nachbarprofil_in_einem_hinweis(app_ctx):
 
     selbst = ('An „Gartenpflege“ und „Hauswart“ zahlt der Mieter laut seinem Kostenprofil '
               'einen Anteil.')
-    vom_nachbarn = (f'An „{versicherung.name}“ zahlt er nach Wohnfläche mit: Dafür hat er kein '
+    vom_nachbarn = (f'An „{versicherung.name}“ zahlt er nach dem Standard-Umlageschlüssel mit: Dafür hat er kein '
                     'eigenes Kostenprofil, aber andere Mieter im Haus.')
     assert _soll_hinweise(gruende) == [
         f'Für „Gartenpflege“, „Hauswart“ und „{versicherung.name}“ {OHNE_RECHNUNG} '
@@ -505,7 +505,7 @@ def test_eigenes_und_nachbarprofil_in_einem_hinweis(app_ctx):
     # Die Zuordnung: jede Kostenart steht im Satz ihrer Herkunft, nicht im anderen.
     saetze = _soll_hinweise(gruende)[0].split('. ')
     eigener_satz = next(s for s in saetze if 'laut seinem Kostenprofil einen Anteil' in s)
-    nachbar_satz = next(s for s in saetze if 'nach Wohnfläche mit' in s)
+    nachbar_satz = next(s for s in saetze if 'nach dem Standard-Umlageschlüssel mit' in s)
     assert 'Gartenpflege' in eigener_satz and 'Hauswart' in eigener_satz
     assert versicherung.name not in eigener_satz
     assert versicherung.name in nachbar_satz

@@ -5,7 +5,7 @@ import secrets
 import sqlalchemy as sa
 
 from nebenkostenfix import zeit
-from nebenkostenfix.abrechnungsart import GUELTIG, VORGABE
+from nebenkostenfix.abrechnungsart import ALS_STANDARD, GUELTIG, VORGABE
 from nebenkostenfix.betrkv import NUMMERN as BETRKV_NUMMERN
 from nebenkostenfix.geld import Einheitspreis, Geld
 from nebenkostenfix.haushalt import personen_am
@@ -296,10 +296,9 @@ class CostCategory(db.Model):
     # sieht der Vermieter doppelt in der Auswahlliste und kann nicht erkennen,
     # welche die Rechnungen traegt.
     name = db.Column(db.String(100), nullable=False, unique=True)
-    # Keine Abrechnungsentscheidung: das Blatt liest das Kostenprofil des
-    # Mieters (rechenkern.abrechnungsart_von), diese Spalte trägt nur den
-    # Seed-Wert. Die Oberfläche zeigt und fragt sie nicht mehr.
-    allocation_method = db.Column(db.String(50), nullable=False)  # aus abrechnungsart.ARTEN: 'qm', 'personen', 'direkt', 'nur_allgemein', 'ignoriert'
+    # Der Standard-Umlageschlüssel (#88). Er gilt für jeden Mieter ohne eigenen
+    # Eintrag im Kostenprofil, siehe standardschluessel.py.
+    allocation_method = db.Column(db.String(50), nullable=False)
     requires_meter = db.Column(db.Boolean, default=False, nullable=False)
     # Die Nummer aus § 2 BetrKV, seit NK-044 (Revision c9a5d3f81e47). Sie ist
     # Pflicht, weil die Abrechnung die Kostenart benennen muss (R-DOC-01) und
@@ -318,6 +317,9 @@ class CostCategory(db.Model):
         db.CheckConstraint(
             'betrkv_nr BETWEEN %d AND %d' % (min(BETRKV_NUMMERN), max(BETRKV_NUMMERN)),
             name='ck_cost_categories_betrkv_nr'),
+        db.CheckConstraint(
+            'allocation_method IN (%s)' % ', '.join("'%s'" % a for a in sorted(ALS_STANDARD)),
+            name='ck_cost_categories_allocation_method'),
     )
 
 class Heizungsanlage(db.Model):

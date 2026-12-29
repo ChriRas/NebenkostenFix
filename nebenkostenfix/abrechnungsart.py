@@ -41,6 +41,7 @@ from __future__ import annotations
 __all__ = [
     'ARTEN',
     'GUELTIG',
+    'ALS_STANDARD',
     'VORGABE',
     'ERSATZ',
     'AbrechnungsartFehler',
@@ -64,8 +65,13 @@ ARTEN = {
 
 GUELTIG = frozenset(ARTEN)
 
-#: Womit der Rechenkern arbeitet, wenn fuer eine Kostenart gar kein Profil
-#: hinterlegt ist. Das ist kein Ersatz fuer einen falschen Wert, sondern die
+#: Was eine Kostenart als Standard-Umlageschluessel tragen darf (#88). Ein
+#: vereinbarter Prozentsatz und „wird diesem Mieter nicht berechnet“ gehoeren
+#: zu einem einzelnen Mieter und stehen nur in seinem Kostenprofil.
+ALS_STANDARD = tuple(a for a in ARTEN if a not in ('prozent', 'ignoriert'))
+
+#: Womit der Rechenkern arbeitet, wenn fuer eine Kostenart weder ein Profil
+#: noch ein Standard hinterlegt ist. Das ist kein Ersatz fuer einen falschen Wert, sondern die
 #: Bedeutung von "nichts eingestellt": nach Flaeche umlegen.
 VORGABE = 'qm'
 
@@ -81,9 +87,9 @@ class AbrechnungsartFehler(ValueError):
     """Ein Wert, den keine der sieben Arten kennt."""
 
 
-def aufzaehlung() -> str:
+def aufzaehlung(arten=ARTEN) -> str:
     """Die gueltigen Werte fuer eine Fehlermeldung, in fester Reihenfolge."""
-    return ', '.join(ARTEN)
+    return ', '.join(arten)
 
 
 def normiere(wert) -> str:

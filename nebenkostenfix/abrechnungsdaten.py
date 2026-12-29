@@ -36,6 +36,7 @@ from nebenkostenfix.models import (
 from nebenkostenfix.haushalt import normiere as normiere_haushalt
 from nebenkostenfix.heizung import ZWISCHENABLESUNG
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
+from nebenkostenfix.standardschluessel import abweichende_standards, wirksames_profil
 from nebenkostenfix.zeitraum import grenze
 from nebenkostenfix.rechenkern import (
     Beleg,
@@ -488,6 +489,7 @@ def lade_vorgang(tenant_id, start_date, end_date, category_ids=None,
     # traegt je Schluessel die Hoechstzahl einer einzelnen Abrechnung; was
     # davon uebrig ist, ist max(0, Hoechstzahl - Anzahl in der Datenbank).
     entfallen = sorted(rest.elements())
+    standards = abweichende_standards()
 
     return Vorgang(
         mieter=_mieter(tenant),
@@ -498,12 +500,11 @@ def lade_vorgang(tenant_id, start_date, end_date, category_ids=None,
         ende=ende,
         wohnungen=tuple(_wohnung(a) for a in wohnungen),
         mieter_der_immobilie=tuple(_mieter(t) for t in mieter_der_immobilie),
-        profile={p.category_id: p.billing_type for p in tenant.cost_profiles},
+        profile=wirksames_profil(tenant, standards),
         prozentanteile={p.category_id: p.percentage for p in tenant.cost_profiles
                        if p.billing_type == 'prozent'},
         profile_der_immobilie={
-            t.id: {p.category_id: p.billing_type for p in t.cost_profiles}
-            for t in mieter_der_immobilie},
+            t.id: wirksames_profil(t, standards) for t in mieter_der_immobilie},
         prozentanteile_der_immobilie={
             t.id: {p.category_id: p.percentage for p in t.cost_profiles
                    if p.billing_type == 'prozent'} for t in mieter_der_immobilie},

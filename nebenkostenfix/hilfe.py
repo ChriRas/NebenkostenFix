@@ -51,6 +51,9 @@ KURZANLEITUNG = [
         'jemand aus, tragen Sie das Auszugsdatum ein und legen den neuen Mieter an.',
         'Im Kostenprofil jedes Mieters steht, wie er an jeder Kostenart beteiligt ist: nach '
         'Wohnfläche, nach Personen, nach Wohneinheiten, nach eigenem Zähler oder gar nicht.',
+        'Was für die meisten Mieter gilt, stellen Sie einmal je Kostenart als '
+        'Standard-Umlageschlüssel ein (Einstellungen → Kostenarten). Im Kostenprofil tragen '
+        'Sie dann nur die Abweichungen ein.',
     ]),
     ('4. Rechnungen erfassen', [
         'Unter „Rechnungen & Belege“ erfassen Sie jede Rechnung des Jahres mit Kostenart, '

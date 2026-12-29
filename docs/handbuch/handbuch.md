@@ -77,7 +77,10 @@ Den Mietvertrag können Sie gleich mit hochladen. In der Mieterliste stehen je M
 weitere Knöpfe:
 
 - **Kostenprofil**: je Kostenart der Umlageschlüssel, also wie dieser Mieter an ihr
-  beteiligt ist.
+  beteiligt ist. Eintragen müssen Sie nur, was vom Standard abweicht. Den Standard legen
+  Sie je Kostenart unter **Einstellungen → Kostenarten** fest, er gilt für alle Häuser.
+  Haben Mieter dort schon einen eigenen Eintrag, bleibt der bestehen, bis Sie ihn mit
+  **Mieter auf Standard zurücksetzen** entfernen.
 - **Haushaltsgröße**: wie viele Personen ab wann im Haushalt leben. Das braucht es nur für
   Kosten, die nach Personen verteilt werden.
 

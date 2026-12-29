@@ -52,6 +52,11 @@ Rechenkern dürfen nicht auseinanderlaufen:
 | `nur_allgemein` | Nur Anteil am Allgemeinverbrauch |
 | `ignoriert` | Wird diesem Mieter nicht berechnet |
 
+Der **Standard-Umlageschlüssel** steht an der Kostenart und gilt für jeden Mieter, dessen
+Kostenprofil dort auf „Standard“ steht, also keinen eigenen Eintrag hat. Es gilt der Reihe
+nach: Eintrag beim Mieter, Standard der Kostenart, Wohnfläche. `prozent` und `ignoriert`
+gehören zu einem einzelnen Mieter und sind deshalb nicht als Standard wählbar.
+
 Bei `einheit` trägt jede Wohnung den gleichen Anteil: der zeitanteilige
 Rechnungsbetrag geteilt durch die Zahl der aktiven Wohnungen der Immobilie.
 Leere und selbst genutzte Wohnungen zählen mit; ihren Anteil weist die

@@ -184,7 +184,8 @@ def im_profil_umgelegt(property_id: int, beginn: date, ende: date) -> list:
     wohnen; ein längst ausgezogener bestimmt nicht, was heute fehlt. Ein
     Profil auf „Wird diesem Mieter nicht berechnet“ (``ignoriert``) zählt
     nicht. Ob die Kostenart den einen Mieter trifft, entscheidet danach
-    dessen eigenes Profil.
+    dessen eigenes Profil. Der Standard-Umlageschlüssel zählt hier nicht: er
+    gilt für alle Häuser, auch wo die Kostenart nie anfällt.
     """
     from nebenkostenfix.models import (Apartment, CostCategory, Tenant, TenantCostProfile,
                                        db)
@@ -262,7 +263,7 @@ def _soll_hinweis(namen: list, eigenes: dict) -> str:
     Ein einmal gespeichertes Kostenprofil hat eine Zeile je Kostenart; je
     Kostenart ein eigener Grund wäre eine lange Liste. ``eigenes`` sagt je
     Name, ob das Profil dieses Mieters sie umlegt oder nur das eines anderen
-    Mieters im Haus; dann gilt für diesen Mieter die Vorgabe Wohnfläche.
+    Mieters im Haus; dann gilt für diesen Mieter der Standard der Kostenart.
     Eine Rechnung nur für eine andere Wohnung zählt nicht, deshalb nennt der
     Grund das ganze Haus und diese Wohnung.
     """
@@ -273,11 +274,11 @@ def _soll_hinweis(namen: list, eigenes: dict) -> str:
     elif not selbst:
         woher = ('Andere Mieter im Haus zahlen laut ihrem Kostenprofil daran einen Anteil; '
                  'dieser Mieter hat dafür kein eigenes Kostenprofil und zahlt deshalb nach '
-                 'Wohnfläche mit.')
+                 'dem Standard-Umlageschlüssel mit.')
     else:
         woher = (f'An {_aufzaehlung(selbst)} zahlt der Mieter laut seinem Kostenprofil einen '
-                 f'Anteil. An {_aufzaehlung(nachbar)} zahlt er nach Wohnfläche mit: Dafür hat '
-                 'er kein eigenes Kostenprofil, aber andere Mieter im Haus.')
+                 f'Anteil. An {_aufzaehlung(nachbar)} zahlt er nach dem '
+                 'Standard-Umlageschlüssel mit: Dafür hat er kein eigenes Kostenprofil, aber andere Mieter im Haus.')
     if len(namen) == 1:
         schluss = ('Kommt die Rechnung noch, warten Sie mit der Abrechnung. Fällt die Kostenart '
                    'nicht an, stellen Sie sie im Kostenprofil dieses Mieters auf „Wird diesem '
@@ -372,7 +373,8 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
     ohne_rechnung = sorted({r.category.name for r in vorjahr
                             if r.category.name not in im_zeitraum and zaehlt(r.category)})
     # Die Soll-Liste: was im Vorjahr schon genannt ist, steht hier nicht noch einmal.
-    soll = {k.name: k.id in vorgang.profile
+    eigene = {p.category_id for p in t.cost_profiles}
+    soll = {k.name: k.id in eigene
             for k in im_profil_umgelegt(vorgang.immobilie_id, beginn, ziel) if zaehlt(k)}
     profil_ohne_rechnung = sorted(set(soll) - im_zeitraum - set(ohne_rechnung))
 

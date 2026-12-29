@@ -460,7 +460,7 @@ def test_alias_trifft_nr_11_auch_unter_frueherem_namen(haus):
     from nebenkostenfix.models import CostCategory, CostInvoice, db
     nr11 = CostCategory.query.filter_by(betrkv_nr=11, name='Allgemeinstrom').one()
     nr11.name = 'Beleuchtung (Allgemeinstrom)'
-    db.session.add(CostCategory(name='Allgemeinstrom', allocation_method='PER_SQM', betrkv_nr=17))
+    db.session.add(CostCategory(name='Allgemeinstrom', allocation_method='qm', betrkv_nr=17))
     db.session.commit()
     inhalt = _csv('Immobilie;Kostenart;Betrag (€);Zeitraum von;Zeitraum bis',
                   'Musterhaus Lindenstraße;Hausstrom;120;01.01.2025;31.12.2025')

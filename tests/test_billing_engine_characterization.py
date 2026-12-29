@@ -194,14 +194,14 @@ def test_missing_profile_defaults_to_qm(app_ctx):
     assert bill["line_items"][0]["tenant_cost"] == GOLDEN_QM_50_OF_150_ON_1200
 
 
-def test_allocation_method_on_category_is_ignored(app_ctx):
-    """Wasserversorgung is seeded 'direkt'; profile qm still splits by sqm."""
+def test_profile_overrides_allocation_method_on_category(app_ctx):
+    """The category defaults to 'direkt'; profile qm still splits by sqm."""
     prop = house()
     a = apt(prop, "A", 50)
     apt(prop, "B", 100)
     t = tenant(a, "Mieter A")
     cat = category("Wasserversorgung")
-    assert cat.allocation_method == "direkt"
+    cat.allocation_method = "direkt"
     profile(t, cat, "qm")
     invoice(prop, cat, 1200.0)
 

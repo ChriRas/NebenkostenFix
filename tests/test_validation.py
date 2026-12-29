@@ -848,7 +848,7 @@ def _kostenart(name='Wasser'):
         return vorhanden
     # Der Name wechselt je Fall, die Nummer nicht: Nr. 17 ist der offene
     # Posten und passt zu jedem erfundenen Namen (NK-044).
-    kat = CostCategory(name=name, allocation_method='PER_SQM', betrkv_nr=17)
+    kat = CostCategory(name=name, allocation_method='qm', betrkv_nr=17)
     db.session.add(kat)
     db.session.commit()
     return kat

@@ -128,7 +128,7 @@ SONSTIGE = 17
 #: Behauptung, die die Anwendung nicht einloesen kann.
 KATALOG = (
     {'nr': 1, 'name': 'Grundsteuer', 'verteilung': 'qm', 'zaehler': False},
-    {'nr': 2, 'name': 'Wasserversorgung', 'verteilung': 'direkt', 'zaehler': True},
+    {'nr': 2, 'name': 'Wasserversorgung', 'verteilung': 'qm', 'zaehler': True},
     {'nr': 3, 'name': 'Entwässerung', 'verteilung': 'qm', 'zaehler': False},
     {'nr': 3, 'name': 'Niederschlagswasser', 'verteilung': 'qm', 'zaehler': False},
     {'nr': 4, 'name': 'Heizung', 'verteilung': 'qm', 'zaehler': False},

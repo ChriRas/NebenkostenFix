@@ -68,7 +68,11 @@ BASISREVISION = "63738d5329b4"
 # ``f2c8a1d7b350``.
 # ``c8f3b6a2e915`` erlaubt im Kostenprofil die Umlage nach Wohneinheiten
 # (``einheit``); folgt auf ``a3e9d7c1f480``.
-KOPFREVISION = "c8f3b6a2e915"
+#
+# ``e4a7c1d9b352`` macht ``cost_categories.allocation_method`` zum
+# Standard-Umlageschlüssel und setzt den Bestand auf ``qm``; folgt auf
+# ``c8f3b6a2e915``.
+KOPFREVISION = "e4a7c1d9b352"
 
 
 def _umgebung(dbdatei: Path, tmp_path: Path) -> dict:
@@ -387,7 +391,8 @@ with anwendung.app.app_context():
             "INSERT INTO cost_categories (name, allocation_method, requires_meter, betrkv_nr) "
             "VALUES (:n, :w, :z, :b)"), {"n": name, "w": wert, "z": zaehler, "b": nr})
     db.session.commit()
-    wandere(revision="head")
+    # Nur bis zu dieser Wanderung: ``e4a7c1d9b352`` setzt später alles auf qm.
+    wandere(revision="d5c9f3b7e2a8")
     zeilen = dict(db.session.execute(
         text("SELECT name, allocation_method FROM cost_categories")).all())
     katalog = {n: zeilen.pop(n)
@@ -964,19 +969,19 @@ def test_die_betrkvwanderung_setzt_pflicht_und_check(tmp_path):
         with _pytest.raises(sqlite3.IntegrityError):
             verbindung.execute(
                 "INSERT INTO cost_categories (name, allocation_method, requires_meter)"
-                " VALUES ('Ohne Nummer', 'PER_SQM', 0)")
+                " VALUES ('Ohne Nummer', 'qm', 0)")
         # Mit einer Nummer, die es im Gesetz nicht gibt: geht auch nicht.
         for erfunden in (0, 18, -1):
             with _pytest.raises(sqlite3.IntegrityError):
                 verbindung.execute(
                     "INSERT INTO cost_categories"
                     " (name, allocation_method, requires_meter, betrkv_nr)"
-                    " VALUES (?, 'PER_SQM', 0, ?)", (f"Erfunden {erfunden}", erfunden))
+                    " VALUES (?, 'qm', 0, ?)", (f"Erfunden {erfunden}", erfunden))
         # Mit einer gueltigen Nummer: geht durch.
         verbindung.execute(
             "INSERT INTO cost_categories"
             " (name, allocation_method, requires_meter, betrkv_nr)"
-            " VALUES ('Zweiter Aufzug', 'PER_SQM', 0, 7)")
+            " VALUES ('Zweiter Aufzug', 'qm', 0, 7)")
     finally:
         verbindung.close()
 
@@ -4075,3 +4080,151 @@ def test_eine_sicherung_von_vor_der_wohneinheit_laesst_sich_einspielen(tmp_path)
     assert len(ergebnis["vorher"]) == 4
     assert ergebnis["nachher"] == ergebnis["vorher"]
     assert ergebnis["prozentprofil"] == ["prozent", "33.25"]
+
+
+# ---------------------------------------------------------------------------
+# ``e4a7c1d9b352``: Standard-Umlageschlüssel je Kostenart (#88)
+
+# Vorher las keine Abrechnung ``allocation_method``. Darum stehen hier Werte,
+# die nach der Wanderung etwas änderten, blieben sie stehen: der Katalogwert
+# ``direkt`` der Wasserversorgung und frei gesetzte Werte.
+STANDARD_AUFBAU = """
+import json, os
+from pathlib import Path
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix import backup
+from nebenkostenfix.billing_engine import BillingEngine
+from nebenkostenfix.models import db
+
+ALTE_WERTE = {'Wasserversorgung': 'direkt', 'Hauswart': 'personen',
+              'Gartenpflege': 'ignoriert', 'Grundsteuer': 'qm'}
+
+
+def sql(befehl, **werte):
+    return db.session.execute(text(befehl), werte)
+
+
+def zeilen(tabelle):
+    return [dict(z) for z in sql(f"SELECT * FROM {tabelle} ORDER BY id").mappings()]
+
+
+def abrechnungen():
+    db.session.expire_all()
+    return json.dumps([BillingEngine(m, '2025-01-01', '2025-12-31').calculate_bill()
+                       for m in (8801, 8802)], default=str, sort_keys=True)
+
+
+def aufbauen():
+    downgrade(revision="c8f3b6a2e915")
+    for name, wert in ALTE_WERTE.items():
+        sql("UPDATE cost_categories SET allocation_method = :w WHERE name = :n", w=wert, n=name)
+    kats = {n: sql("SELECT id FROM cost_categories WHERE name = :n", n=n).scalar()
+            for n in ALTE_WERTE}
+    assert all(kats.values()), kats
+    sql("INSERT INTO properties (id, name, is_standalone) VALUES (880, 'Musterhaus', 0)")
+    for nr, qm in ((8801, 50), (8802, 150)):
+        sql("INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+            " VALUES (:id, 880, :name, :qm, 1)", id=nr, name=f"W{nr}", qm=qm)
+        sql("INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+            " VALUES (:id, :id, :name, '2020-01-01')", id=nr, name=f"Mieter {nr}")
+    for kat in kats.values():
+        sql("INSERT INTO cost_invoices (category_id, property_id, start_date, end_date, amount)"
+            " VALUES (:kat, 880, '2025-01-01', '2025-12-31', 1200)", kat=kat)
+    # 8801 hat eigene Einträge, 8802 keinen einzigen.
+    for kat, art, prozent in ((kats['Hauswart'], 'einheit', None),
+                              (kats['Grundsteuer'], 'ignoriert', None)):
+        sql("INSERT INTO tenant_cost_profiles (tenant_id, category_id, billing_type, percentage)"
+            " VALUES (8801, :kat, :art, :p)", kat=kat, art=art, p=prozent)
+    db.session.commit()
+"""
+
+CODE_STANDARD_WANDERUNG = STANDARD_AUFBAU + """
+with anwendung.app.app_context():
+    aufbauen()
+    vorher, profile = zeilen('cost_categories'), zeilen('tenant_cost_profiles')
+    upgrade()
+    nachher = zeilen('cost_categories')
+    rechnung_neu = abrechnungen()
+    falsch = {}
+    for art in ('prozent', 'ignoriert', 'verbrauch', 'einheit'):
+        try:
+            sql("UPDATE cost_categories SET allocation_method = :a WHERE name = 'Hauswart'", a=art)
+            db.session.commit()
+            falsch[art] = True
+        except IntegrityError:
+            db.session.rollback()
+            falsch[art] = False
+    verweigert = False
+    try:
+        downgrade(revision="c8f3b6a2e915")
+    except (Exception, SystemExit):
+        verweigert = True
+        db.session.rollback()
+    sql("UPDATE cost_categories SET allocation_method = 'qm'")
+    db.session.commit()
+    downgrade(revision="c8f3b6a2e915")
+    zurueck = sql("SELECT version_num FROM alembic_version").scalar()
+    schema = sql("SELECT sql FROM sqlite_master WHERE name = 'cost_categories'").scalar()
+print(json.dumps({"vorher": vorher, "nachher": nachher, "rechnung": rechnung_neu,
+                  "erlaubt": falsch, "verweigert": verweigert, "zurueck": zurueck,
+                  "schema": schema}, default=str))
+"""
+
+CODE_STANDARD_EINSPIELEN = STANDARD_AUFBAU + """
+with anwendung.app.app_context():
+    aufbauen()
+    kostenarten, profile = zeilen('cost_categories'), zeilen('tenant_cost_profiles')
+    archiv = backup.sicherung_erstellen(
+        anwendung.app, Path(os.environ['DATA_DIR']) / 'probe-sicherungen')
+    upgrade()
+    sql("UPDATE cost_categories SET allocation_method = 'einheit'")
+    sql("DELETE FROM tenant_cost_profiles")
+    db.session.commit()
+    bericht = backup.sicherung_einspielen(anwendung.app, archiv)
+    ergebnis = {"stand": sql("SELECT version_num FROM alembic_version").scalar(),
+                "revision": bericht["alembic_revision"],
+                "vorher": kostenarten, "nachher": zeilen('cost_categories'),
+                "profile_vorher": profile, "profile": zeilen('tenant_cost_profiles'),
+                "rechnung": abrechnungen()}
+print(json.dumps(ergebnis, default=str))
+"""
+
+
+def _pruefe_unveraenderte_umlage(ergebnis):
+    """Alle Spalten wie vorher, nur der Standard steht überall auf ``qm``."""
+    assert {z["allocation_method"] for z in ergebnis["vorher"]} == {
+        "qm", "direkt", "personen", "ignoriert"}
+    assert ergebnis["nachher"] == [
+        {**z, "allocation_method": "qm"} for z in ergebnis["vorher"]]
+    # Von Hand: 4 × 1200 € auf 50 und 150 m². 8801 zahlt für Wasser und
+    # Garten je 300, für den Hauswart 600 (Wohneinheiten), für die
+    # Grundsteuer nichts. 8802 hat kein Profil und zahlt 4 × 900.
+    betraege = [e["total_amount"] for e in json.loads(ergebnis["rechnung"])]
+    assert betraege == ["1200.00", "3600.00"]
+
+
+def test_standardwanderung_laesst_abrechnungen_gleich(tmp_path):
+    """Kein alter Wert in ``allocation_method`` wird nachträglich scharf."""
+    ergebnis = _lauf(CODE_STANDARD_WANDERUNG, tmp_path / "standard.db", tmp_path)
+
+    _pruefe_unveraenderte_umlage(ergebnis)
+    assert ergebnis["erlaubt"] == {"prozent": False, "ignoriert": False,
+                                   "verbrauch": False, "einheit": True}
+    assert "ck_cost_categories_betrkv_nr" in ergebnis["schema"]
+    # Ein festgelegter Standard ginge beim Rückbau still verloren.
+    assert ergebnis["verweigert"]
+    assert ergebnis["zurueck"] == "c8f3b6a2e915"
+
+
+def test_eine_sicherung_von_vor_dem_standard_laesst_sich_einspielen(tmp_path):
+    """Ein Archiv von vor ``e4a7c1d9b352`` rechnet nach dem Einspielen wie vorher."""
+    ergebnis = _lauf(CODE_STANDARD_EINSPIELEN, tmp_path / "standardein.db", tmp_path)
+
+    assert ergebnis["revision"] == "c8f3b6a2e915"
+    assert ergebnis["stand"] == KOPFREVISION
+    assert ergebnis["profile"] == ergebnis["profile_vorher"]
+    assert len(ergebnis["profile"]) == 2
+    _pruefe_unveraenderte_umlage(ergebnis)

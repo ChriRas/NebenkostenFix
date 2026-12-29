@@ -4422,24 +4422,29 @@ async function openCostProfileModal(tenantId, tenantName) {
 
     let currentProfile;
     try {
-        const [res, totals] = await Promise.all([
+        // Die Kostenarten mitladen: ihr Standard kann sich geändert haben.
+        const [res, totals, arten] = await Promise.all([
             fetch(`/api/tenants/${tenantId}/profiles`),
-            fetch(`/api/tenants/${tenantId}/profiles/percentages`)
+            fetch(`/api/tenants/${tenantId}/profiles/percentages`),
+            fetch('/api/categories')
         ]);
         if (!res.ok) throw await serverFehler(res);
         if (!totals.ok) throw await serverFehler(totals);
+        if (!arten.ok) throw await serverFehler(arten);
         currentProfile = await res.json();
+        categories = await arten.json();
         profilePercentageContext = await totals.json();
     } catch(e) {
         showError(meldungZu(e, 'Die Kostenprofile konnten nicht geladen werden.'));
         return;
     }
 
+    document.getElementById('profile-standard-hinweis').hidden = true;
     const container = document.getElementById('cost-profile-categories');
     container.innerHTML = '';
 
     categories.forEach(cat => {
-        const entry = currentProfile[cat.id] || 'qm';
+        const entry = currentProfile[cat.id] || '';
         const val = typeof entry === 'object' ? entry.billing_type : entry;
         const percentage = typeof entry === 'object' ? entry.percentage : '';
         const bestaetigt = typeof entry === 'object' && entry.heizkostenv_bestaetigt === true;
@@ -4450,6 +4455,7 @@ async function openCostProfileModal(tenantId, tenantName) {
                 <label style="margin-bottom: 8px;">${escapeHtml(cat.name)}
                     <i class="ph ph-question feld-hilfe" title="Wählen Sie, wie diese Kostenart auf die Wohnungen verteilt wird. Nach Verbrauch (eigener Zähler) weist die ganze Rechnung der Wohnung zu, deren Zähler sie betrifft."></i></label>
                 <select id="profile-cat-${cat.id}" title="Wie wird diese Kostenart umgelegt?" onchange="toggleProfilePercentage(${cat.id})">
+                    <option value="" ${val === '' ? 'selected' : ''}>Standard (${escapeHtml(standardName(cat.allocation_method))})</option>
                     <option value="qm" ${val === 'qm' ? 'selected' : ''}>Umlage nach Wohnfläche</option>
                     <option value="personen" ${val === 'personen' ? 'selected' : ''}>Umlage nach Personen</option>
                     <option value="einheit" ${val === 'einheit' ? 'selected' : ''}>Umlage nach Wohneinheiten</option>
@@ -4490,6 +4496,38 @@ async function openCostProfileModal(tenantId, tenantName) {
     categories.forEach(cat => updateProfilePercentageTotal(cat.id));
 
     document.getElementById('cost-profile-modal').classList.add('active');
+}
+
+// Wie der Standard heißt, steht an einer Stelle: im Dialog der Kostenart.
+function standardName(art) {
+    const option = document.querySelector(`#kategorie-standard option[value="${art}"]`);
+    return option ? option.textContent : art;
+}
+
+// Ein vereinbarter Prozentsatz und „Wird diesem Mieter nicht berechnet“ sind
+// Absprachen mit diesem Mieter; sie fallen nicht nebenbei weg.
+function nurFuerDiesenMieter(art) {
+    return art === 'prozent' || art === 'ignoriert';
+}
+
+// Ändert nur die Auswahl. Gespeichert wird erst mit dem Knopf des Dialogs.
+function profilAufStandard() {
+    let geaendert = 0, behalten = 0;
+    categories.forEach(cat => {
+        const select = document.getElementById(`profile-cat-${cat.id}`);
+        if (!select || select.value === '') return;
+        if (nurFuerDiesenMieter(select.value)) { behalten += 1; return; }
+        select.value = '';
+        geaendert += 1;
+        toggleProfilePercentage(cat.id);
+    });
+    // Das Skript löst kein input-Ereignis aus; ohne das fragte Schließen nicht nach.
+    if (geaendert) document.getElementById('cost-profile-modal').dataset.geaendert = '1';
+    const hinweis = document.getElementById('profile-standard-hinweis');
+    hinweis.hidden = false;
+    hinweis.textContent = `${geaendert} ${geaendert === 1 ? 'Kostenart steht' : 'Kostenarten stehen'} jetzt auf Standard`
+        + (geaendert ? ', gespeichert wird erst mit „Kostenprofil speichern“.' : '.')
+        + (behalten ? ` Prozentsätze und „Wird diesem Mieter nicht berechnet“ bleiben (${behalten}).` : '');
 }
 
 function toggleProfilePercentage(categoryId) {
@@ -4550,7 +4588,8 @@ async function saveCostProfile() {
     const data = {};
     categories.forEach(cat => {
         const select = document.getElementById(`profile-cat-${cat.id}`);
-        if (select) {
+        // Standard heißt: kein eigener Eintrag.
+        if (select && select.value) {
             data[cat.id] = select.value === 'prozent'
                 ? {billing_type: 'prozent', percentage: document.getElementById(`profile-percentage-${cat.id}`).value}
                 : select.value;
@@ -4894,7 +4933,7 @@ async function ladeKostenarten() {
     }
     letzteKategorien = d;
     document.getElementById('kategorien-liste').innerHTML = d.length === 0
-        ? '<tr><td colspan="5" class="text-muted" style="padding: 8px;">Noch keine eigene Kostenart angelegt.</td></tr>'
+        ? '<tr><td colspan="6" class="text-muted" style="padding: 8px;">Noch keine eigene Kostenart angelegt.</td></tr>'
         : d.map(k => kategorieZeile(k)).join('');
 }
 
@@ -4906,10 +4945,12 @@ function kategorieZeile(k) {
     return `<tr>
         <td style="padding: 8px;">${escapeHtml(k.name)}</td>
         <td style="padding: 8px;">${nummer}</td>
+        <td style="padding: 8px;">${escapeHtml(standardName(k.allocation_method))}</td>
         <td style="padding: 8px;">${escapeHtml(zaehler)}</td>
         <td style="padding: 8px; text-align: right;" class="tabular-nums">${Number(k.rechnungen)}</td>
-        <td style="padding: 8px;">
+        <td style="padding: 8px; white-space: nowrap;">
             <button type="button" class="btn-icon" aria-label="Kostenart bearbeiten" title="Bearbeiten" onclick="openKategorieModal(${Number(k.id)})"><i class="ph ph-pencil" aria-hidden="true"></i></button>
+            <button type="button" class="btn-icon" aria-label="Mieter auf Standard zurücksetzen" title="Mieter auf Standard zurücksetzen" onclick="openEintraegeModal(${Number(k.id)})"><i class="ph ph-arrow-counter-clockwise" aria-hidden="true"></i></button>
             <button type="button" class="btn-icon" aria-label="Kostenart löschen" title="Löschen" onclick="loescheKategorie(${Number(k.id)})"><i class="ph ph-trash" aria-hidden="true"></i></button>
         </td>
     </tr>`;
@@ -4936,6 +4977,7 @@ async function openKategorieModal(id = null) {
         namenFeld.value = k.name;
         nrWahl.value = k.betrkv_nr == null ? '' : String(k.betrkv_nr);
         document.getElementById('kategorie-zaehler').checked = k.requires_meter;
+        document.getElementById('kategorie-standard').value = k.allocation_method;
         const eingefroren = k.rechnungen > 0 || k.zaehler_anzahl > 0;
         if (eingefroren) {
             nrWahl.disabled = true;
@@ -4944,13 +4986,14 @@ async function openKategorieModal(id = null) {
             sperre.hidden = false;
             sperre.textContent = 'Nummer und Zählerkennung bleiben unveränderlich, weil an dieser Kostenart schon '
                 + (k.rechnungen > 0 ? 'Rechnungen' : 'ein Zähler')
-                + ' hängen. Nur der Name ist noch änderbar.';
+                + ' hängen. Name und Standard-Umlageschlüssel sind noch änderbar.';
         }
     } else {
         document.getElementById('kategorie-modal-titel').textContent = 'Kostenart anlegen';
         namenFeld.value = '';
         nrWahl.value = '';
         document.getElementById('kategorie-zaehler').checked = false;
+        document.getElementById('kategorie-standard').value = 'qm';
         // Der Vorschlag füllt nur ein leeres Nummernmenü; wer einmal gewählt
         // hat, behält seine Nummer.
         namenFeld.oninput = (e) => {
@@ -4959,7 +5002,14 @@ async function openKategorieModal(id = null) {
             nrWahl.value = vorschlag == null ? '' : String(vorschlag);
         };
     }
+    standardZaehlerHinweis();
     document.getElementById('kategorie-modal').classList.add('active');
+}
+
+function standardZaehlerHinweis() {
+    const art = document.getElementById('kategorie-standard').value;
+    document.getElementById('kategorie-standard-zaehler').hidden =
+        art !== 'direkt' && art !== 'nur_allgemein';
 }
 
 function closeKategorieModal() {
@@ -4985,11 +5035,14 @@ async function saveKategorie() {
             if (!ok) return;
         }
     }
+    const standard = document.getElementById('kategorie-standard').value;
     const body = {
         name,
         betrkv_nr: nr,
         requires_meter: document.getElementById('kategorie-zaehler').checked,
+        allocation_method: standard,
     };
+    const bisher = id && letzteKategorien.find(x => Number(x.id) === Number(id));
     try {
         const res = await fetch(id ? `/api/categories/${Number(id)}` : '/api/categories', {
             method: id ? 'PUT' : 'POST',
@@ -5003,6 +5056,85 @@ async function saveKategorie() {
     }
     closeKategorieModal();
     await ladeKostenarten();
+    // Wer schon einen eigenen Eintrag hat, bekommt vom neuen Standard nichts
+    // mit. Das soll der Vermieter nicht erst auf der Abrechnung merken.
+    if (bisher && bisher.allocation_method !== standard) await openEintraegeModal(Number(id), true);
+}
+
+// --- Eigene Einträge auf den Standard zurücksetzen (#88) ---
+let eintraegeKostenart = null;
+
+async function openEintraegeModal(id, nachAenderung = false) {
+    const kat = letzteKategorien.find(k => Number(k.id) === Number(id));
+    let eintraege;
+    try {
+        const res = await fetch(`/api/categories/${Number(id)}/eintraege`);
+        if (!res.ok) throw await serverFehler(res);
+        eintraege = await res.json();
+    } catch (e) {
+        showError(meldungZu(e, 'Die Kostenprofile konnten nicht geladen werden.'));
+        return;
+    }
+    if (eintraege.length === 0) {
+        showSuccess(`„${kat.name}“: Für alle Mieter gilt der Standard, ${standardName(kat.allocation_method)}.`);
+        return;
+    }
+    eintraegeKostenart = Number(id);
+    document.getElementById('eintraege-kostenart').textContent = kat.name;
+    document.getElementById('eintraege-text').textContent =
+        (nachAenderung ? 'Der neue Standard ist gespeichert. ' : '')
+        + 'Diese Mieter haben im Kostenprofil einen eigenen Eintrag, für sie gilt der Standard nicht. '
+        + `Wen Sie zurücksetzen, für den gilt künftig: ${standardName(kat.allocation_method)}. `
+        + 'Festgesetzte Abrechnungen ändern sich nicht. Prüfen Sie im Mietvertrag, was vereinbart ist.';
+    document.getElementById('eintraege-liste').innerHTML = eintraege.map(e => {
+        const wer = `${e.mieter} (${e.immobilie}, ${e.wohnung}`
+            + (e.auszug ? `, Auszug ${datumText(e.auszug)}` : '') + ')';
+        return `<label class="haken-zeile"><input type="checkbox" value="${Number(e.tenant_id)}" data-art="${escapeHtml(e.billing_type)}"
+            ${nurFuerDiesenMieter(e.billing_type) ? '' : 'checked'} onchange="eintraegeKnopf()">
+            <span>${escapeHtml(wer)}: ${escapeHtml(eintragName(e))}</span></label>`;
+    }).join('');
+    eintraegeKnopf();
+    document.getElementById('eintraege-modal').classList.add('active');
+}
+
+function eintragName(e) {
+    if (e.billing_type === 'ignoriert') return 'Wird diesem Mieter nicht berechnet';
+    if (e.billing_type === 'prozent') {
+        return `Umlage nach Prozentsatz, ${Number(e.percentage).toLocaleString('de-DE', {maximumFractionDigits: 2})} %`;
+    }
+    return standardName(e.billing_type);
+}
+
+function eintraegeGewaehlt() {
+    return Object.fromEntries([...document.querySelectorAll('#eintraege-liste input:checked')]
+        .map(h => [h.value, h.dataset.art]));
+}
+
+function eintraegeKnopf() {
+    document.getElementById('eintraege-knopf').disabled = Object.keys(eintraegeGewaehlt()).length === 0;
+}
+
+function closeEintraegeModal() {
+    document.getElementById('eintraege-modal').classList.remove('active');
+}
+
+async function eintraegeZuruecksetzen() {
+    let anzahl;
+    try {
+        const res = await fetch(`/api/categories/${eintraegeKostenart}/zuruecksetzen`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ eintraege: eintraegeGewaehlt() }),
+        });
+        if (!res.ok) throw await serverFehler(res);
+        anzahl = (await res.json()).anzahl;
+    } catch (e) {
+        showError(meldungZu(e, 'Die Kostenprofile konnten nicht zurückgesetzt werden.'));
+        return;
+    }
+    closeEintraegeModal();
+    showSuccess(anzahl === 1 ? '1 Mieter auf Standard zurückgesetzt.'
+        : `${anzahl} Mieter auf Standard zurückgesetzt.`);
 }
 
 // --- Phase 50: die Hausgeld-Einzelabrechnung pruefen ---------------------
@@ -10426,6 +10558,8 @@ async function renderTenantOverview(propId) {
     
     const catMap = {};
     categories.forEach(c => { catMap[c.id] = c.name; });
+    const standards = Object.fromEntries(categories
+        .filter(c => c.allocation_method !== 'qm').map(c => [c.id, c.allocation_method]));
     
     const allProfiles = await Promise.all(profilePromises);
     
@@ -10528,7 +10662,9 @@ async function renderTenantOverview(propId) {
         card.appendChild(details);
         
         // Billing profiles as pills
-        const profiles = allProfiles[idx] || {};
+        // Ein festgelegter Standard zählt wie ein Eintrag; die Wohnfläche
+        // stünde sonst an jeder unbenutzten Kostenart.
+        const profiles = {...standards, ...(allProfiles[idx] || {})};
         const profilArt = entry => entry && typeof entry === 'object' ? entry.billing_type : entry;
         const profileKeys = Object.keys(profiles).filter(k => profilArt(profiles[k]) !== 'ignoriert');
         

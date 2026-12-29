@@ -76,6 +76,8 @@ DIALOGE = {
     'zahlung-details': 'openPaymentDetailsModal(__rg.mieter.id)',
     # letzteKategorien hat die Einstellungsgruppe „kostenarten“ geladen.
     'kostenart': 'openKategorieModal(letzteKategorien[0].id)',
+    # Das Beispielhaus hat für die Heizung einen Eintrag im Kostenprofil.
+    'eintraege': "openEintraegeModal(letzteKategorien.find(k => k.name === 'Heizung').id)",
 }
 AUSWAHL_JS = """async () => {
   const lade = async pfad => (await fetch(pfad)).json();

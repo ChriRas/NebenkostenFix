@@ -141,7 +141,7 @@ def test_die_kopplung_nimmt_nur_zaehler_des_objekts(app_ctx):
 
     ost = house(name='Osthaus')
     west = house(name='Westhaus')
-    wasser_ost = CostCategory(name='Wasser Ost', allocation_method='units',
+    wasser_ost = CostCategory(name='Wasser Ost', allocation_method='qm',
                               requires_meter=True, betrkv_nr=2)
     db.session.add(wasser_ost)
     db.session.commit()
@@ -166,9 +166,9 @@ def test_warmwasser_ist_kein_frischwasser(app_ctx):
     from nebenkostenfix.abrechnungsdaten import _wasser_kategorie_id
 
     haus = house(name='Kopplungshaus')
-    warm = CostCategory(name='Warmwasser Ost', allocation_method='units',
+    warm = CostCategory(name='Warmwasser Ost', allocation_method='qm',
                         requires_meter=True, betrkv_nr=5)
-    frisch = CostCategory(name='Kaltwasser Ost', allocation_method='units',
+    frisch = CostCategory(name='Kaltwasser Ost', allocation_method='qm',
                           requires_meter=True, betrkv_nr=2)
     db.session.add_all([warm, frisch])
     db.session.commit()
@@ -189,10 +189,10 @@ def test_schmutz_und_niederschlag_sind_kein_frischwasser(app_ctx):
     from nebenkostenfix.abrechnungsdaten import _wasser_kategorie_id
 
     haus = house(name='Rinnenhaus')
-    schmutz = CostCategory(name='Schmutzwasser Nord', allocation_method='units',
+    schmutz = CostCategory(name='Schmutzwasser Nord', allocation_method='qm',
                            requires_meter=True, betrkv_nr=3)
     regen = CostCategory(name='Niederschlagswasser Nord',
-                         allocation_method='units', requires_meter=True,
+                         allocation_method='qm', requires_meter=True,
                          betrkv_nr=3)
     db.session.add_all([schmutz, regen])
     db.session.commit()

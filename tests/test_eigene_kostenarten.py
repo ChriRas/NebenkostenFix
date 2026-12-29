@@ -306,9 +306,8 @@ def test_die_echten_positionen_einer_hausverwaltung(auth_client):
 
 
 def test_anlegen_ohne_umlage_nimmt_die_vorgabe(auth_client):
-    """Die Umlage ist kein Formularfeld mehr: die Oberfläche schickt sie
-    nicht, das Anlegen nimmt die Vorgabe und die Spalte bleibt, was sie ist
-    -- eine Anzeige, die das Blatt nie liest."""
+    """Schickt ein Programm keinen Standard-Umlageschlüssel, gilt die
+    Wohnfläche."""
     antwort = auth_client.post('/api/categories', data={
         'name': 'Quartierservice', 'betrkv_nr': 14, 'requires_meter': False})
     assert antwort.status_code == 201

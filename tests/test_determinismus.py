@@ -275,7 +275,7 @@ def test_die_wasserkategorie_ist_dieselbe_bei_jedem_lauf(app_ctx):
     f.tenant(wng, 'Gartenmieter', move_in=date(2024, 1, 1))
     wasser = CostCategory.query.filter_by(name='Wasserversorgung').first()
     warm = CostCategory.query.filter_by(name='Warmwasser').first()
-    garten = CostCategory(name='Wasser Garten', allocation_method='PER_SQM',
+    garten = CostCategory(name='Wasser Garten', allocation_method='qm',
                           requires_meter=True, betrkv_nr=10)
     db.session.add(garten)
     db.session.commit()

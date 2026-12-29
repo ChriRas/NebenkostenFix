@@ -191,6 +191,8 @@ Stammdaten -- Immobilie, Wohnung, Mieter, Anbieter, Kostenart
   POST        /api/categories                              -> create_category
   PUT         /api/categories/<int:id>                     -> update_category
   DELETE      /api/categories/<int:id>                     -> delete_category
+  GET         /api/categories/<int:id>/eintraege           -> get_category_eintraege
+  POST        /api/categories/<int:id>/zuruecksetzen       -> reset_category_eintraege
   GET         /api/categories-vorschlaege                  -> get_nummernvorschlaege
 
   Vier Wege tragen ``DELETE`` und ``PUT`` auf derselben Adresse
@@ -332,6 +334,7 @@ from nebenkostenfix.models import db, User, Property, Apartment, Tenant, Haushal
 from nebenkostenfix.girocode_generator import iban_pruefen, iban_saeubern, vermieter_art, vermieter_ausweis
 from nebenkostenfix.abrechnung_version import schnappschuss, json_sicher, SOFTWARE_VERSION, REGEL_VERSION, aenderungen_seit, gleich_gerechnet, mit_heutigen_namen
 from nebenkostenfix.anschreiben import ARTEN, PLATZHALTER, text_fuer, vorgabe
+from nebenkostenfix.standardschluessel import abweichende_standards, wirksames_profil
 from nebenkostenfix.lohnausweis import ARTEN as ARTEN_35A
 from nebenkostenfix.anschreiben import anrede as anschreiben_anrede, saetze as anschreiben_saetze
 from nebenkostenfix import vorauszahlung as vz
@@ -350,7 +353,7 @@ from nebenkostenfix.jahresabrechnung import init_jahresabrechnung
 from nebenkostenfix.kategorien import init_kategorien
 from flask_migrate import Migrate
 from contextlib import contextmanager
-from nebenkostenfix.validation import Eingabe, EingabeFehler, init_validation, kostenprofile
+from nebenkostenfix.validation import Eingabe, EingabeFehler, init_validation, kostenprofile, zahlenschluessel
 from nebenkostenfix.zaehlerkette import ausserhalb_der_kette, loeschen_verschiebt_den_wechsel
 from nebenkostenfix.nutzung import VORGABE as NUTZUNG_VORGABE
 from nebenkostenfix.fehler import init_fehlerbehandlung, protokoll
@@ -2126,11 +2129,7 @@ def create_category():
     eingabe = Eingabe.aus_request()
     name = eingabe.text('name', pflicht=True, maxlaenge=100)
     nr = eingabe.ganzzahl('betrkv_nr', pflicht=True, min_wert=1)
-    # Die Umlage ist kein Formularfeld mehr: das Abrechnungsblatt liest das
-    # Kostenprofil des Mieters (rechenkern.abrechnungsart_von), nicht die
-    # Spalte der Kostenart. Die VORGABE bleibt der Seed-Wert; ein API-Client,
-    # der sie noch schickt, wird weiterhin geprüft.
-    verteilung = eingabe.text('allocation_method', standard=abrechnungsart.VORGABE)
+    verteilung = _standardschluessel(eingabe, abrechnungsart.VORGABE)
     zaehler = eingabe.wahrheit('requires_meter')
     if not betrkv.ist_gueltig(nr):
         raise EingabeFehler(
@@ -2141,10 +2140,6 @@ def create_category():
             'Die Nummern 4, 5 und 6 (Heizung und Warmwasser) sind gesperrt: '
             'Diese Kosten laufen über die Heizungsanlage und HeizkostenV.',
             'betrkv_nr')
-    if verteilung not in abrechnungsart.GUELTIG:
-        raise EingabeFehler(
-            f'„{verteilung}“ ist keine Umlageart. Erlaubt sind: '
-            f'{abrechnungsart.aufzaehlung()}.', 'allocation_method')
     doppelt = _eindeutiger_name(name)
     if doppelt:
         return doppelt
@@ -2158,12 +2153,24 @@ def create_category():
     return jsonify({'message': 'Kostenart angelegt', 'id': kat.id}), 201
 
 
+def _standardschluessel(eingabe, bisher):
+    """Der Standard-Umlageschlüssel aus der Eingabe, geprüft (#88)."""
+    wert = abrechnungsart.normiere(eingabe.text('allocation_method', standard=bisher))
+    if wert not in abrechnungsart.ALS_STANDARD:
+        raise EingabeFehler(
+            f'„{wert}“ geht nicht als Standard-Umlageschlüssel. Erlaubt sind: '
+            f'{abrechnungsart.aufzaehlung(abrechnungsart.ALS_STANDARD)}.',
+            'allocation_method')
+    return wert
+
+
 @app.route('/api/categories/<int:id>', methods=['PUT'])
 def update_category(id):
-    """Umbenennen geht immer; das Weitere nur ohne Rechnung und Zähler.
+    """Name und Standard-Umlageschlüssel gehen immer, der Rest nur unbenutzt.
 
-    Ein offener Entwurf würde sonst still verschieben, wenn die Nummer oder
-    die Umlageart wechselt, anhand derer seine Posten gerechnet wurden.
+    Der Standard wirkt wie ein geändertes Kostenprofil: auf alles, was noch
+    nicht festgesetzt ist (#88). Nummer und Zählerkennung bestimmen, was die
+    Kostenart ist, und bleiben deshalb gesperrt, sobald etwas daran hängt.
     Festgesetzte Versionen bleiben so eingefroren: Sie speichern ihre
     Eingangsdaten als Schnappschuss (models.py) und die Route ändert nichts
     an dem, woraus sie gerechnet wurden.
@@ -2189,19 +2196,17 @@ def update_category(id):
             kat.name = neuer_name
 
     neuer_nr = eingabe.ganzzahl('betrkv_nr', standard=kat.betrkv_nr)
-    neue_verteilung = eingabe.text(
-        'allocation_method', standard=kat.allocation_method)
+    neuer_standard = _standardschluessel(eingabe, kat.allocation_method)
     neuer_zaehler = eingabe.wahrheit('requires_meter',
                                      standard=kat.requires_meter)
     aenderung = (neuer_nr != kat.betrkv_nr
-                 or neue_verteilung != kat.allocation_method
                  or neuer_zaehler != kat.requires_meter)
     if aenderung and eingefroren:
         grund = 'an dieser Kostenart hängt eine Rechnung' if hat_rechnung \
             else 'an dieser Kostenart hängt ein Zähler'
         return _kostenart_ablehnen(
             'Nummer und Zählerkennung bleiben unveränderlich, weil '
-            f'{grund}. Nur der Name ist noch änderbar.')
+            f'{grund}. Name und Standard-Umlageschlüssel sind noch änderbar.')
     if aenderung:
         if not betrkv.ist_gueltig(neuer_nr):
             raise EingabeFehler(
@@ -2212,18 +2217,61 @@ def update_category(id):
                 'Die Nummern 4, 5 und 6 (Heizung und Warmwasser) sind '
                 'gesperrt: Diese Kosten laufen über die Heizungsanlage und '
                 'HeizkostenV.', 'betrkv_nr')
-        if neue_verteilung not in abrechnungsart.GUELTIG:
-            raise EingabeFehler(
-                f'„{neue_verteilung}“ ist keine Umlageart. Erlaubt sind: '
-                f'{abrechnungsart.aufzaehlung()}.', 'allocation_method')
         konflikt = _nr3_schluessel_pruefen(kat.name, neuer_nr, eigene_id=kat.id)
         if konflikt:
             return konflikt
         kat.betrkv_nr = neuer_nr
-        kat.allocation_method = neue_verteilung
         kat.requires_meter = neuer_zaehler
+    kat.allocation_method = neuer_standard
     db.session.commit()
     return jsonify({'message': 'Kostenart aktualisiert', 'id': kat.id}), 200
+
+
+def _eigene_eintraege(kategorie_id):
+    """Kostenprofile dieser Kostenart, ohne gesperrte Mietverhältnisse."""
+    return (TenantCostProfile.query.join(Tenant).join(Apartment).join(Property)
+            .filter(TenantCostProfile.category_id == kategorie_id,
+                    Tenant.gesperrt_bis.is_(None))
+            .order_by(Property.name, Apartment.name, Tenant.name, Tenant.id))
+
+
+@app.route('/api/categories/<int:id>/eintraege', methods=['GET'])
+def get_category_eintraege(id):
+    """Die Mieter mit eigenem Eintrag: für sie gilt der Standard nicht (#88)."""
+    db.get_or_404(CostCategory, id)
+    return jsonify([{
+        'tenant_id': p.tenant_id,
+        'mieter': p.tenant.name,
+        'immobilie': p.tenant.apartment.property.name,
+        'wohnung': p.tenant.apartment.name,
+        'auszug': p.tenant.move_out_date.isoformat() if p.tenant.move_out_date else None,
+        'billing_type': p.billing_type,
+        'percentage': str(p.percentage) if p.percentage is not None else None,
+    } for p in _eigene_eintraege(id)]), 200
+
+
+@app.route('/api/categories/<int:id>/zuruecksetzen', methods=['POST'])
+def reset_category_eintraege(id):
+    """Nimmt eigene Einträge zurück, danach gilt wieder der Standard (#88).
+
+    ``eintraege`` nennt je Mieter den Umlageschlüssel aus der Vorschau.
+    Zurückgesetzt wird nur, was der Vermieter dort gesehen und ausgewählt hat;
+    passt ein Eintrag nicht mehr dazu, bleiben alle stehen.
+    """
+    db.get_or_404(CostCategory, id)
+    eingabe = request.get_json(silent=True)
+    gesehen = zahlenschluessel(
+        eingabe.get('eintraege', {}) if isinstance(eingabe, dict) else None, 'eintraege')
+    if not gesehen:
+        raise EingabeFehler('Bitte wählen Sie mindestens einen Mieter aus.', 'eintraege')
+    eintraege = [p for p in _eigene_eintraege(id) if p.tenant_id in gesehen]
+    if {p.tenant_id: p.billing_type for p in eintraege} != gesehen:
+        return jsonify({'error': 'Die Kostenprofile haben sich inzwischen geändert. Es wurde '
+                                 'nichts zurückgesetzt. Bitte öffnen Sie die Liste neu.'}), 409
+    for eintrag in eintraege:
+        db.session.delete(eintrag)
+    db.session.commit()
+    return jsonify({'message': 'Auf Standard zurückgesetzt', 'anzahl': len(gesehen)}), 200
 
 
 @app.route('/api/categories/<int:id>', methods=['DELETE'])
@@ -6572,6 +6620,7 @@ def analytics_data_quality(property_id):
 
     # --- 2. Missing sub-meter warnings ---
     warnings = []
+    standards = abweichende_standards()
     apartments = Apartment.query.filter_by(property_id=property_id, is_active=True).all()
 
     for apt in apartments:
@@ -6581,13 +6630,11 @@ def analytics_data_quality(property_id):
         ).all()
 
         for tenant in active_tenants:
-            profiles = TenantCostProfile.query.filter_by(tenant_id=tenant.id).all()
-
-            for profile in profiles:
-                if profile.billing_type not in ('direkt', 'nur_allgemein'):
+            for category_id, billing_type in wirksames_profil(tenant, standards).items():
+                if billing_type not in ('direkt', 'nur_allgemein'):
                     continue
 
-                cat = CostCategory.query.get(profile.category_id)
+                cat = CostCategory.query.get(category_id)
                 if not cat:
                     continue
                 # NK-105 (D-63): requires_meter heisst nur "Pflicht", nicht
@@ -6607,7 +6654,7 @@ def analytics_data_quality(property_id):
                     property_id=property_id
                 ).first()
 
-                if profile.billing_type == 'direkt' and not sub_meter:
+                if billing_type == 'direkt' and not sub_meter:
                     warnings.append({
                         'type': 'missing_submeter',
                         'severity': 'error',
@@ -6624,7 +6671,7 @@ def analytics_data_quality(property_id):
                 # (shared consumption must be distributed).
                 # For direkt billing, each apartment has its own meter/invoice
                 # from the provider, so no main meter is required.
-                if profile.billing_type == 'nur_allgemein':
+                if billing_type == 'nur_allgemein':
                     main_meter = Meter.query.filter_by(
                         category_id=cat.id,
                         is_main_meter=True,
