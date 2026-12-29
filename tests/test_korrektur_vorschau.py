@@ -261,6 +261,25 @@ def test_abrechnung_nach_2026_12_03_zeigt_nur_die_neuen_aenderungen(auth_client,
     assert REGEL_AENDERUNGEN['2026-12-03'] not in details['regelstand_aenderungen']
 
 
+def test_abrechnung_nach_2026_12_28_nennt_den_vermieteranteil_ohne_hauptzaehler(
+        auth_client, app_ctx):
+    """2026-12-28 gilt schon als älterer Stand, obwohl nur ein Tag dazwischenliegt."""
+    text = REGEL_AENDERUNGEN['2026-12-29']
+    assert 'keinen Hauptzähler' in text
+    assert 'Vermieteranteil' in text
+    assert 'Beträge der Mieter ändern sich dadurch nicht' in text
+
+    mieter_id, _, _ = _welt(app_ctx)
+    bericht_id = _finalisiere(auth_client, mieter_id).id
+    _bericht(bericht_id).aktuelle_version.regel_version = '2026-12-28'
+    db.session.commit()
+
+    assert _kennzeichen(auth_client, bericht_id) == (True, True)
+    details = auth_client.get(f'/api/billing/reports/{bericht_id}/details').get_json()
+    assert details['regelstand_aenderungen'][0] == text
+    assert REGEL_AENDERUNGEN['2026-12-28'] not in details['regelstand_aenderungen']
+
+
 def test_veraltete_abrechnung_nennt_die_aenderungen_seitdem(auth_client, app_ctx):
     from nebenkostenfix.abrechnung_version import REGEL_AENDERUNGEN
     mieter_id, _, _ = _welt(app_ctx)

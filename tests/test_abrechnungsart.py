@@ -73,8 +73,8 @@ def test_gueltig_ist_genau_die_beschriftete_menge():
 # --- Die Pruefung -----------------------------------------------------------
 
 
-@pytest.mark.parametrize('wert', ['qm', 'personen', 'direkt', 'nur_allgemein', 'ignoriert'])
-def test_die_fuenf_gehen_durch(wert):
+@pytest.mark.parametrize('wert', ['qm', 'personen', 'einheit', 'direkt', 'nur_allgemein', 'ignoriert'])
+def test_gueltige_arten_gehen_durch(wert):
     assert pruefe(wert) == wert
 
 

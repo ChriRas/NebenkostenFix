@@ -86,6 +86,90 @@ def test_einrichtung_knopf_browser_und_desktop():
                        {'hochgeladen': 'kennung-1'}]
 
 
+HINWEIS = '1 Zugriffsschlüssel wurde gelöscht. Das Programm, das ihn benutzt, braucht einen neuen.'
+
+
+@pytest.mark.parametrize('hinweis', ['', HINWEIS])
+def test_einrichtung_nennt_geloeschte_schluessel(hinweis):
+    probe = _DOM + UMZUG_JS + f'const hinweis = {json.dumps(hinweis)};' + '''
+        const p = window.umzugPaket;
+        p.hochladen = async () => 'kennung-1';
+        p.uebernehmen = async () => ({zeilen: 1, belege: 0, anmelden: true, schluessel_hinweis: hinweis});
+        el('umzug-datei').files = [{name: 'neu.nkfix'}];
+        el('umzug-form').horcher.submit({preventDefault() {}}).then(
+            () => console.log(JSON.stringify(el('umzug-status').textContent)));
+    '''
+    text = _node(probe)
+    assert text.startswith('Übernommen: ') and 'Melden Sie sich jetzt' in text
+    assert text.count('Zugriffsschlüssel') == (1 if hinweis else 0)
+    assert hinweis in text
+    assert 'undefined' not in text
+
+
+@pytest.mark.parametrize('hinweis', ['', HINWEIS])
+def test_einstellungen_nennen_geloeschte_schluessel_und_lassen_zeit_zum_lesen(hinweis):
+    probe = _DOM + f'const hinweis = {json.dumps(hinweis)};' + '''
+        const wartezeiten = [];
+        const setTimeout = (fn, ms) => wartezeiten.push(ms);
+        const showError = m => { throw new Error(m); };
+        const meldungZu = e => String(e);
+        const umzugHinweis = m => new Error(m);
+        let umzugPfad = 'C:\\\\Pakete\\\\alt.nkfix';
+        window.umzugPaket = {
+            pruefen: async () => ({einspielbar: true}),
+            uebernehmen: async () => ({zeilen: 1, belege: 0, anmelden: true, schluessel_hinweis: hinweis}),
+            anzahl: n => String(n), lesbar: n => String(n),
+        };
+        ''' + _funktion('umzugUebernehmen') + '''
+        el('umzug-bestaetigung').value = 'ERSETZEN';
+        umzugUebernehmen().then(
+            () => console.log(JSON.stringify([el('umzug-meldung').textContent, wartezeiten])));
+    '''
+    text, wartezeiten = _node(probe)
+    assert text.startswith('Übernommen: ') and 'Anmeldung geleitet' in text
+    assert text.count('Zugriffsschlüssel') == (1 if hinweis else 0)
+    assert hinweis in text
+    assert 'undefined' not in text
+    assert wartezeiten == [8000 if hinweis else 3500]
+
+
+ERFOLG = ['ok', 'Sicherung eingespielt. Alle Daten stehen auf dem Stand des Archivs.']
+
+
+@pytest.mark.parametrize('bericht, meldungen, wartezeit', [
+    ({'schluessel_hinweis': ''}, [ERFOLG], 2500),
+    ({'schluessel_hinweis': HINWEIS}, [ERFOLG, ['ok', HINWEIS]], 6000),
+    # Die Warnung zu fehlenden Belegen bleibt eine eigene Meldung.
+    ({'schluessel_hinweis': HINWEIS, 'warnung': '2 Dateiverweise gehen ins Leere.'},
+     [['fehler', '2 Dateiverweise gehen ins Leere.'], ['ok', HINWEIS]], 6000),
+])
+def test_einspielen_nennt_geloeschte_schluessel(bericht, meldungen, wartezeit):
+    probe = f'const bericht = {json.dumps(bericht)};' + '''
+        const meldungen = [], wartezeiten = [], fragen = [];
+        const setTimeout = (fn, ms) => wartezeiten.push(ms);
+        const showError = t => meldungen.push(['fehler', t]);
+        const showSuccess = t => meldungen.push(['ok', t]);
+        const meldungZu = e => String(e);
+        const frage = async t => { fragen.push(t); return true; };
+        const fetch = async () => ({ok: true, json: async () => bericht});
+        ''' + _funktion('sicherungEinspielen') + '''
+        sicherungEinspielen({dataset: {ziel: '/z', name: 'sicherung-1.nkfix'}}).then(
+            () => console.log(JSON.stringify([meldungen, wartezeiten, fragen])));
+    '''
+    gezeigt, wartezeiten, fragen = _node(probe)
+    assert gezeigt == meldungen
+    assert wartezeiten == [wartezeit]
+    # Schon vorher gesagt: Auch Schlüssel, die das Archiv nicht kennt, sind danach weg.
+    assert len(fragen) == 1 and 'Zugriffsschlüssel werden dabei gelöscht' in fragen[0]
+
+
+def test_die_karte_sagt_vor_der_uebernahme_dass_schluessel_wegfallen():
+    seite = (WURZEL / 'static' / 'index.html').read_text(encoding='utf-8')
+    karte = seite[seite.index('id="umzug-karte"'):]
+    karte = ' '.join(karte[:karte.index('id="btn-umzug-uebernehmen"')].split())
+    assert 'Zugriffsschlüssel werden dabei gelöscht' in karte
+
+
 def test_einstellungen_knopf_browser_und_desktop():
     probe = _DOM + '''
         const setTimeout = () => {};

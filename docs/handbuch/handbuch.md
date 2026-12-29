@@ -224,8 +224,8 @@ Die **Einstellungen** sind in Gruppen geteilt:
   Programme, die einen davon benutzen, brauchen danach einen neuen. Die Schlüssel des zweiten
   Kontos bleiben bestehen: Wechseln Sie das Passwort wegen eines Verdachts, sehen Sie auch die
   Liste durch und löschen Sie Schlüssel, die Sie nicht kennen. Spielen Sie eine
-  ältere Sicherung ein, kommen auch Schlüssel zurück, die Sie danach gelöscht haben: Sehen Sie
-  die Liste danach ebenfalls durch.
+  Sicherung oder ein Umzugspaket ein, gilt danach kein Schlüssel mehr, auch keiner aus dem
+  Archiv; legen Sie für Ihre Programme neue an.
   Unter **Angemeldete Geräte** stehen die Rechner, auf denen die Desktop-App mit einem Server
   angemeldet bleibt. Das wählen Sie bei der Anmeldung in der App mit dem Häkchen „Angemeldet
   bleiben“, im Browser gibt es das Häkchen nicht. Kreuzen Sie es nur an, wenn sonst niemand den

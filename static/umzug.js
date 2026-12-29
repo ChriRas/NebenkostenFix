@@ -188,6 +188,7 @@
                 const bericht = await umzugPaket.uebernehmen(quelle, {code, passphrase});
                 melden(`Übernommen: ${umzugPaket.anzahl(bericht.zeilen, 'Datensatz', 'Datensätze')} und ` +
                     `${umzugPaket.anzahl(bericht.belege, 'Beleg', 'Belege')}. ` +
+                    (bericht.schluessel_hinweis ? `${bericht.schluessel_hinweis} ` : '') +
                     // NK-201: das Paket kann ohne Konto liegen — dann faehrt
                     // die App offen weiter, sonst meldet sie sich wie bisher an.
                     (bericht.anmelden

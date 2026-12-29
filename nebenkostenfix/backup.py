@@ -72,6 +72,9 @@ hat beide Staende verloren.
       |                    dazu: nichts fehlt und nichts ist zuviel, die
       |                    Datenbank ist heil und hat Tabellen
       |                    nein -> SicherungsFehler, nichts veraendert
+      |                    ja -> _zugaenge_leeren(): Geraete und Zugriffs-
+      |                    schluessel aus der entpackten Datenbank loeschen,
+      |                    sonst gaelten laengst geloeschte wieder
       v
   5. Sicherung des Ist-Zustands (praefix 'sicherung-vor-einspielen')
       |   -- nur wenn ueberhaupt eine Datenbank da ist, die verloren gehen
@@ -85,13 +88,14 @@ hat beide Staende verloren.
   8. _belege_ersetzen(): der Inhalt des Belegordners wird ersetzt, nicht der
       |   Ordner selbst -- im Container ist er ein Einhaengepunkt
       v
-  9. _verbindungen_schliessen() noch einmal, dann
+  9. _verbindungen_schliessen() noch einmal, Schema wandern, dann
      dateiverweise_pruefen(): jede Pfadspalte aus PFADSPALTEN gegen die
      tatsaechlich vorhandenen Dateien
       |
       v
   Rueckgabe: Archiv, Pfad der Sicherheitskopie, Alembic-Stempel, Zahl der
-             Belege, Liste fehlender Dateiverweise
+             Belege, Liste fehlender Dateiverweise, Zahl der geloeschten
+             Zugriffsschluessel
 
 Schritt 9 ist der Grund, warum PFADSPALTEN vollstaendig sein muss: steht dort
 eine Spalte nicht, meldet die Pruefung "alles gut", waehrend die Oberflaeche
@@ -165,6 +169,8 @@ MANIFEST_NAME = 'manifest.json'
 MANIFEST_FORMAT = 2
 BEKANNTE_FORMATE = frozenset({1, 2})
 DB_IM_ARCHIV = 'datenbank/nebenkosten.db'
+# Leert das Einspielen (_zugaenge_leeren), abhaengige Tabellen zuerst.
+GELEERTE_TABELLEN = ('geraete_codes', 'geraete_ersetzt', 'geraete', 'api_schluessel')
 BELEGE_IM_ARCHIV = 'belege'
 ENDUNG = '.nkfix'
 EINSTELLUNGEN_IM_ARCHIV = 'einstellungen.json'
@@ -911,6 +917,39 @@ def _datenbank_pruefen(db: Path) -> None:
 # --- Einspielen ------------------------------------------------------------
 
 
+def _zugaenge_leeren(db: Path) -> int:
+    """Loescht Geraete und Zugriffsschluessel aus der entpackten Datenbank,
+    liefert die Zahl der Schluessel.
+
+    Ein Archiv von vor dem Loeschen oder vor einem Passwortwechsel machte sie
+    sonst wieder gueltig, und ein Rechner bliebe nach dem Umzug auf einen
+    neuen Server angemeldet (#52). Vor dem Austausch: Scheitert danach etwas
+    (volle Platte, gesperrter Beleg, Wanderung), gilt trotzdem keiner davon.
+    """
+    geloescht = dict.fromkeys(GELEERTE_TABELLEN, 0)
+    try:
+        verbindung = sqlite3.connect(db)
+        try:
+            vorhanden = {name for (name,) in verbindung.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            for tabelle in GELEERTE_TABELLEN:
+                if tabelle in vorhanden:  # aeltere Archive kennen sie nicht
+                    # Bandit-Ausnahme (B608): Namen aus der Konstante oben,
+                    # keine Eingabe.
+                    geloescht[tabelle] = verbindung.execute(
+                        f'DELETE FROM {tabelle}').rowcount  # nosec B608
+            verbindung.commit()
+            # Kopiert wird nur die Hauptdatei, im -wal darf nichts bleiben.
+            verbindung.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchall()
+        finally:
+            verbindung.close()
+    except sqlite3.DatabaseError as fehler:
+        raise SicherungsFehler(
+            'Zugriffsschlüssel und angemeldete Geräte ließen sich nicht aus dem '
+            f'Archiv löschen ({fehler}). Es wurde nichts eingespielt.') from fehler
+    return geloescht['api_schluessel']
+
+
 def sicherung_einspielen(app, archiv, sicherheitskopie_nach=None,
                          passphrase: str | None = None) -> dict:
     """Holt ein Archiv zurueck. Legt vorher eine Sicherung des Ist-Zustands an.
@@ -959,6 +998,7 @@ def _einspielen_klartext(app, archiv, sicherheitskopie_nach=None,
         entpackt.mkdir()
         _entpacken(archiv, entpackt, manifest)
         _inhalt_pruefen(manifest, entpackt)
+        schluessel_geloescht = _zugaenge_leeren(entpackt / DB_IM_ARCHIV)
 
         # Kriterium 3: der Ist-Zustand geht nicht verloren, auch wenn sich das
         # Archiv als das falsche herausstellt.
@@ -995,14 +1035,6 @@ def _einspielen_klartext(app, archiv, sicherheitskopie_nach=None,
         if herrichten is not None:
             with app.app_context():
                 herrichten(belege=False)
-                # #52: angemeldete Geraete ueberleben das Einspielen nicht,
-                # sonst bliebe ein Rechner nach dem Umzug auf einen neuen
-                # Server weiter angemeldet. Erst hier: aeltere Archive
-                # kennen die Tabellen noch nicht.
-                from nebenkostenfix import geraete
-                from nebenkostenfix.models import db
-                geraete.alle_loeschen()
-                db.session.commit()
             _verbindungen_schliessen(app)
         zusatz = _zusatz_anwenden(app, entpackt, manifest)
         # Erst hier importiert: auth -> umzug -> backup -> auth waere ein Kreis.
@@ -1022,6 +1054,8 @@ def _einspielen_klartext(app, archiv, sicherheitskopie_nach=None,
         'zaehlwerte': manifest.get('zaehlwerte'),
         'zusatz': zusatz,
         'anmeldung_bleibt_an': bleibt_an,
+        # Aus dem Archiv, nicht die der ersetzten Datenbank.
+        'schluessel_geloescht': schluessel_geloescht,
     }
 
 
@@ -1521,6 +1555,8 @@ def init_backup(app):
     import click
     from flask.cli import AppGroup
 
+    from nebenkostenfix import zugriffsschluessel
+
     backup_cli = AppGroup('backup', help='Sichern und Zurückholen (NK-025).')
 
     @backup_cli.command('create')
@@ -1600,7 +1636,7 @@ def init_backup(app):
             click.confirm(
                 "Einspielen ersetzt Datenbank und Belege. Die Anwendung sollte "
                 "dabei nicht laufen. Der Ist-Zustand wird vorher gesichert. "
-                "Weiter?",
+                "Alle Zugriffsschlüssel werden dabei gelöscht. Weiter?",
                 abort=True,
             )
         if verschluesselung.ist_verschluesselt(archiv) and not passphrase:
@@ -1613,6 +1649,10 @@ def init_backup(app):
         click.echo(f"Ist-Zustand gesichert unter: {bericht['sicherheitskopie']}")
         click.echo(f"Schemastand: {bericht['alembic_revision']} -> "
                    f"{bericht['schemastand_nachher']}")
+        hinweis = zugriffsschluessel.geloescht_text(
+            bericht['schluessel_geloescht'], ' aus der Sicherung')
+        if hinweis:
+            click.echo(hinweis)
         fehlend = bericht['fehlende_verweise']
         if fehlend:
             click.echo(f"Achtung: {len(fehlend)} Dateiverweise gehen ins Leere:")
@@ -1716,6 +1756,9 @@ def init_backup(app):
             'hinweis': 'Die Anmeldung bleibt erhalten. Falls der Schemastand '
                        'hinter dieser Fassung zurückliegt, laufen die '
                        'fälligen Wanderungen beim nächsten Start.',
+            'schluessel_geloescht': bericht['schluessel_geloescht'],
+            'schluessel_hinweis': zugriffsschluessel.geloescht_text(
+                bericht['schluessel_geloescht'], ' aus der Sicherung'),
         }
         if bericht['fehlende_verweise']:
             antwort['warnung'] = (

@@ -66,7 +66,9 @@ BASISREVISION = "63738d5329b4"
 # ``a3e9d7c1f480`` fuegt ``tenant_billing_reports.art`` und ``ursprung_id``
 # hinzu (Nachberechnung zu einer Abrechnung unter Vorbehalt); folgt auf
 # ``f2c8a1d7b350``.
-KOPFREVISION = "a3e9d7c1f480"
+# ``c8f3b6a2e915`` erlaubt im Kostenprofil die Umlage nach Wohneinheiten
+# (``einheit``); folgt auf ``a3e9d7c1f480``.
+KOPFREVISION = "c8f3b6a2e915"
 
 
 def _umgebung(dbdatei: Path, tmp_path: Path) -> dict:
@@ -3889,3 +3891,187 @@ def test_eine_sicherung_von_vor_co2_erstattung_laesst_sich_einspielen(tmp_path):
     assert ergebnis["stand"] == KOPFREVISION
     assert ergebnis["bericht"]["schemastand_nachher"] == KOPFREVISION
     assert ergebnis["zeile"] == ["OG", False]
+
+
+# ---------------------------------------------------------------------------
+# ``c8f3b6a2e915``: Umlage nach Wohneinheiten im Kostenprofil
+
+# Vier Mieter mit und ohne Profil, damit auch die Vorgabe qm verglichen wird.
+CODE_WOHNEINHEIT_WANDERUNG = """
+import json
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix.billing_engine import BillingEngine
+from nebenkostenfix.models import db
+
+
+def zeilen():
+    return [list(map(str, z)) for z in db.session.execute(text(
+        "SELECT * FROM tenant_cost_profiles ORDER BY id"))]
+
+
+def schema():
+    # Sortiert: der Tabellenumbau stellt die Bedingungen in wechselnder Folge.
+    sql = db.session.execute(text(
+        "SELECT sql FROM sqlite_master WHERE name = 'tenant_cost_profiles'")).scalar()
+    return sorted(z.strip().rstrip(',') for z in sql.splitlines())
+
+
+def abrechnungen():
+    db.session.expire_all()
+    return json.dumps([BillingEngine(m, '2025-01-01', '2025-12-31').calculate_bill()
+                       for m in (5501, 5502, 5503)], default=str, sort_keys=True)
+
+
+def erlaubt(art):
+    try:
+        db.session.execute(text(
+            "INSERT INTO tenant_cost_profiles (tenant_id, category_id, billing_type)"
+            " VALUES (5503, :kat, :art)"), {"kat": kats[1], "art": art})
+        db.session.commit()
+        return True
+    except IntegrityError:
+        db.session.rollback()
+        return False
+
+
+with anwendung.app.app_context():
+    downgrade(revision="a3e9d7c1f480")
+    kats = [z[0] for z in db.session.execute(text(
+        "SELECT id FROM cost_categories WHERE betrkv_nr IN (13, 14) ORDER BY id"))]
+    db.session.execute(text(
+        "INSERT INTO properties (id, name, is_standalone) VALUES (550, 'Musterhaus', 0)"))
+    for nr, qm in ((1, 50), (2, 80), (3, 120)):
+        db.session.execute(text(
+            "INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+            " VALUES (:id, 550, :name, :qm, 1)"), {"id": 5500 + nr, "name": f"W{nr}", "qm": qm})
+        db.session.execute(text(
+            "INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+            " VALUES (:id, :id, :name, '2020-01-01')"), {"id": 5500 + nr, "name": f"Mieter {nr}"})
+    for kat in kats:
+        db.session.execute(text(
+            "INSERT INTO cost_invoices (category_id, property_id, start_date, end_date, amount)"
+            " VALUES (:kat, 550, '2025-01-01', '2025-12-31', 900)"), {"kat": kat})
+    db.session.execute(text(
+        "INSERT INTO tenant_cost_profiles (tenant_id, category_id, billing_type, percentage)"
+        " VALUES (5501, :a, 'personen', NULL), (5502, :a, 'ignoriert', NULL),"
+        " (5501, :b, 'qm', NULL)"), {"a": kats[0], "b": kats[1]})
+    db.session.commit()
+    profile_vorher, schema_vorher = zeilen(), schema()
+    abrechnung_vorher = abrechnungen()
+    vorher_erlaubt = erlaubt('einheit')
+
+    upgrade()
+    stand = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    gleich = zeilen() == profile_vorher and abrechnungen() == abrechnung_vorher
+    schema_neu = schema()
+    falsch_erlaubt = erlaubt('verbrauch')
+    nachher_erlaubt = erlaubt('einheit')
+
+    verweigert = False
+    try:
+        downgrade(revision="a3e9d7c1f480")
+    except (Exception, SystemExit):
+        verweigert = True
+        db.session.rollback()
+    noch_da = db.session.execute(text(
+        "SELECT COUNT(*) FROM tenant_cost_profiles WHERE billing_type = 'einheit'")).scalar()
+    db.session.execute(text("DELETE FROM tenant_cost_profiles WHERE billing_type = 'einheit'"))
+    db.session.commit()
+    downgrade(revision="a3e9d7c1f480")
+    zurueck = zeilen() == profile_vorher and schema() == schema_vorher
+
+print(json.dumps({"stand": stand, "gleich": gleich, "vorher_erlaubt": vorher_erlaubt,
+                  "nachher_erlaubt": nachher_erlaubt, "falsch_erlaubt": falsch_erlaubt,
+                  "schema": schema_neu, "verweigert": verweigert, "noch_da": noch_da,
+                  "zurueck": zurueck, "posten": abrechnung_vorher.count('"tenant_cost"')}))
+"""
+
+
+def test_wohneinheitwanderung_laesst_profile_und_abrechnungen_gleich(tmp_path):
+    """Der Altbestand rechnet nach der Wanderung wie vorher, mit und ohne Profil.
+    Der Rückbau verweigert sich, solange ein Profil ``einheit`` benutzt."""
+    stand = _lauf(CODE_WOHNEINHEIT_WANDERUNG, tmp_path / "einheit.db", tmp_path)
+
+    assert stand["stand"] == KOPFREVISION
+    assert stand["posten"] == 6
+    assert stand["gleich"]
+    assert not stand["vorher_erlaubt"]
+    assert stand["nachher_erlaubt"]
+    assert not stand["falsch_erlaubt"]
+    # Der Tabellenumbau darf die Bedingung zum Prozentsatz nicht verlieren.
+    assert "ck_tenant_cost_profiles_percentage" in " ".join(stand["schema"])
+    assert stand["verweigert"]
+    assert stand["noch_da"] == 1
+    assert stand["zurueck"]
+
+
+# Die Migration baut tenant_cost_profiles neu auf. Darum liegen hier Zeilen
+# darin, auch eine nach Prozentsatz mit krummem Wert.
+CODE_EINSPIELEN_VOR_WOHNEINHEIT = """
+import json, os
+from pathlib import Path
+from sqlalchemy import text
+from flask_migrate import downgrade, upgrade
+import app as anwendung
+from nebenkostenfix import backup
+from nebenkostenfix.models import TenantCostProfile, db
+
+def zeilen():
+    return [dict(z) for z in db.session.execute(text(
+        "SELECT * FROM tenant_cost_profiles ORDER BY id")).mappings()]
+
+ordner = Path(os.environ['DATA_DIR']) / 'probe-sicherungen'
+with anwendung.app.app_context():
+    downgrade(revision="a3e9d7c1f480")
+    kats = [z[0] for z in db.session.execute(text(
+        "SELECT id FROM cost_categories WHERE betrkv_nr IN (13, 14) ORDER BY id"))]
+    db.session.execute(text(
+        "INSERT INTO properties (id, name, is_standalone) VALUES (551, 'Musterhaus', 0)"))
+    for nr in (5511, 5512):
+        db.session.execute(text(
+            "INSERT INTO apartments (id, property_id, name, sqm, is_active)"
+            " VALUES (:id, 551, :name, 60, 1)"), {"id": nr, "name": f"W{nr}"})
+        db.session.execute(text(
+            "INSERT INTO tenants (id, apartment_id, name, move_in_date)"
+            " VALUES (:id, :id, :name, '2020-01-01')"), {"id": nr, "name": f"Mieter {nr}"})
+    db.session.execute(text(
+        "INSERT INTO tenant_cost_profiles"
+        " (id, tenant_id, category_id, billing_type, percentage, heizkostenv_bestaetigt)"
+        " VALUES (5521, 5511, :a, 'prozent', 33.25, 0),"
+        " (5522, 5511, :b, 'personen', NULL, 0),"
+        " (5523, 5512, :a, 'ignoriert', NULL, 0),"
+        " (5524, 5512, :b, 'qm', NULL, 1)"), {"a": kats[0], "b": kats[1]})
+    db.session.commit()
+    vorher = zeilen()
+    archiv = backup.sicherung_erstellen(anwendung.app, ordner)
+    upgrade()
+    db.session.execute(text(
+        "UPDATE tenant_cost_profiles SET percentage = 50 WHERE id = 5521"))
+    db.session.execute(text("DELETE FROM tenant_cost_profiles WHERE id = 5524"))
+    db.session.commit()
+    verfaelscht = zeilen() != vorher
+    bericht = backup.sicherung_einspielen(anwendung.app, archiv)
+    stand = db.session.execute(text("SELECT version_num FROM alembic_version")).scalar()
+    nachher = zeilen()
+    prozent = db.session.get(TenantCostProfile, 5521)
+    prozentprofil = [prozent.billing_type, str(prozent.percentage)]
+print(json.dumps({"stand": stand, "bericht": bericht, "vorher": vorher,
+                  "verfaelscht": verfaelscht, "nachher": nachher,
+                  "prozentprofil": prozentprofil}))
+"""
+
+
+def test_eine_sicherung_von_vor_der_wohneinheit_laesst_sich_einspielen(tmp_path):
+    """Ein Archiv von vor ``c8f3b6a2e915`` bringt alle Kostenprofile unverändert zurück."""
+    ergebnis = _lauf(CODE_EINSPIELEN_VOR_WOHNEINHEIT, tmp_path / "voreinheit.db", tmp_path)
+
+    assert ergebnis["bericht"]["alembic_revision"] == "a3e9d7c1f480"
+    assert ergebnis["stand"] == KOPFREVISION
+    assert ergebnis["bericht"]["schemastand_nachher"] == KOPFREVISION
+    assert ergebnis["verfaelscht"]
+    assert len(ergebnis["vorher"]) == 4
+    assert ergebnis["nachher"] == ergebnis["vorher"]
+    assert ergebnis["prozentprofil"] == ["prozent", "33.25"]

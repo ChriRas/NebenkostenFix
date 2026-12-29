@@ -30,8 +30,8 @@ Instanz mit eigenen Konten), in der Windows-App ohne (E-1).
 
 Bewusst nicht im Paket (und im Bericht genannt): Sitzungsschlüssel,
 Sicherungsziele und Datenordner-Wahl, Anmeldesperren, Protokolle, Einmal-Code.
-Angemeldete Geräte stehen im Paket (nur Hashes), das Einspielen verwirft sie
-(#52). Auch das nennt der Bericht.
+Angemeldete Geräte (#52) und Zugriffsschlüssel stehen im Paket (nur Hashes),
+das Einspielen verwirft sie. Auch das nennt der Bericht.
 """
 
 from __future__ import annotations
@@ -68,11 +68,9 @@ NICHT_IM_PAKET = [
     'Anmeldesperren, Protokolle und der Einmal-Code der Einrichtung.',
     'Angemeldete Geräte übernimmt das Einspielen nicht: In der Desktop-App melden Sie '
     'sich einmal neu an.',
+    'Zugriffsschlüssel übernimmt das Einspielen nicht: Programme, die einen benutzen '
+    '(etwa ein MCP-Server), brauchen einen neuen.',
 ]
-
-# Leert das Einspielen (backup._einspielen_klartext, #52); kein Unterschied,
-# den der Bericht nennen muesste.
-GERAETE_TABELLEN = frozenset({'geraete', 'geraete_ersetzt', 'geraete_codes'})
 
 # Endpunkte, die vor der Einrichtung erreichbar sind (auth._require_login).
 VOR_DER_EINRICHTUNG = frozenset({
@@ -359,6 +357,7 @@ def pruefen(app, archiv: Path) -> dict:
 
 def uebernehmen(app, archiv: Path, passphrase: str | None = None) -> dict:
     """Ersetzt den Bestand durch das Paket und berichtet, was angekommen ist."""
+    from nebenkostenfix import zugriffsschluessel
     try:
         sicherungen = datenordner.sicherungsordner()
     except datenordner.DatenordnerFehler:
@@ -367,9 +366,11 @@ def uebernehmen(app, archiv: Path, passphrase: str | None = None) -> dict:
         app, archiv, sicherheitskopie_nach=sicherungen, passphrase=passphrase)
     nachher = backup.zaehlwerte(backup.datenbankpfad(app))
     vorher = bericht.get('zaehlwerte') or {}
+    # Was das Einspielen immer leert, ist kein Unterschied, den der Bericht
+    # nennen muesste.
     abweichend = {t: {'paket': n, 'hier': nachher.get(t)}
                   for t, n in vorher.items()
-                  if nachher.get(t) != n and t not in GERAETE_TABELLEN}
+                  if nachher.get(t) != n and t not in backup.GELEERTE_TABELLEN}
     ergebnis = {
         'sicherheitskopie': bericht['sicherheitskopie'],
         'schemastand_paket': bericht['alembic_revision'],
@@ -384,6 +385,9 @@ def uebernehmen(app, archiv: Path, passphrase: str | None = None) -> dict:
         'fehlende_verweise': bericht['fehlende_verweise'],
         'zusatz': bericht.get('zusatz') or {},
         'nicht_im_paket': NICHT_IM_PAKET,
+        'schluessel_geloescht': bericht['schluessel_geloescht'],
+        'schluessel_hinweis': zugriffsschluessel.geloescht_text(
+            bericht['schluessel_geloescht'], ' aus dem Paket'),
     }
     # NK-200: der Bericht sagt, wie es weitergeht -- melden, wenn das Paket
     # ein Konto mitbringt, und ob die App danach offen läuft. Umzugs-Werkzeuge
@@ -605,7 +609,8 @@ def init_umzug(app):
         """Ein .nkfix-Paket übernehmen (ersetzt alles, sichert vorher)."""
         if not ja:
             click.confirm('Die Übernahme ersetzt alle Daten dieser Installation. Der '
-                          'Ist-Stand wird vorher gesichert. Weiter?', abort=True)
+                          'Ist-Stand wird vorher gesichert. Alle Zugriffsschlüssel '
+                          'werden dabei gelöscht. Weiter?', abort=True)
         from nebenkostenfix import verschluesselung
         if verschluesselung.ist_verschluesselt(paket) and not passphrase:
             passphrase = click.prompt('Passphrase', hide_input=True)
