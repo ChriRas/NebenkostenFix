@@ -85,14 +85,15 @@ def test_die_seite_hat_die_karte():
     assert 'hidden' in box
 
 
-def test_handbuch_warnt_vor_alten_sicherungen():
-    """Review zu #48: Die Schlüssel stehen in der Datenbank. Eine ältere
-    Sicherung bringt also auch Schlüssel zurück, die danach gelöscht wurden."""
+def test_handbuch_sagt_dass_nach_dem_einspielen_kein_schluessel_gilt():
+    """Seit 0.27.0 löscht das Einspielen alle Schlüssel. Vorher brachte eine
+    ältere Sicherung auch solche zurück, die danach gelöscht wurden (#48)."""
     handbuch = ' '.join((WURZEL / 'docs' / 'handbuch' / 'handbuch.md')
                         .read_text(encoding='utf-8').split())
     absatz = handbuch[handbuch.index('**Zugriffsschlüssel** (englisch API-Key)'):]
     absatz = absatz[:absatz.index('- **Updates**')]
-    assert 'ältere Sicherung' in absatz and 'danach gelöscht' in absatz
+    assert 'Sicherung oder ein Umzugspaket ein, gilt danach kein Schlüssel mehr' in absatz
+    assert 'kommen auch Schlüssel zurück' not in absatz
 
 
 def test_der_offene_modus_blendet_die_karte_aus():

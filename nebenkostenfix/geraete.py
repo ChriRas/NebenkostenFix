@@ -211,7 +211,7 @@ def fuer_konto_loeschen(user_id: int) -> int:
 
 
 def alle_loeschen() -> None:
-    """Anmeldung ausschalten, Sicherung einspielen: kein Geraet bleibt."""
+    """Anmeldung ausschalten: kein Geraet bleibt."""
     GeraetCode.query.delete()
     GeraetErsetzt.query.delete()
     Geraet.query.delete()

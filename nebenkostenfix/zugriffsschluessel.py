@@ -31,6 +31,9 @@ keine Konten und darum keine Schluessel.
 Ein Schluessel endet mit dem Passwort seines Kontos: Wer es wechselt oder
 zuruecksetzt, loescht damit alle Schluessel des Kontos (``auth``), sonst
 behielte eine uebernommene Sitzung ueber einen selbst angelegten den Zugang.
+Auch das Einspielen einer Sicherung und die Uebernahme eines Umzugspakets
+loeschen alle Schluessel (``backup``): Das Archiv kann solche enthalten, die
+seither geloescht sind.
 """
 
 from __future__ import annotations
@@ -341,16 +344,18 @@ def fuer_konto_loeschen(user_id: int) -> int:
     return ApiSchluessel.query.filter_by(user_id=user_id).delete()
 
 
-def geloescht_text(anzahl: int) -> str:
-    """Was Kommandozeile und Huellenseite nach einem neuen Passwort dazu
-    sagen. Leer, wenn es keinen Schluessel gab."""
+def geloescht_text(anzahl: int, herkunft: str = '') -> str:
+    """Was Kommandozeile, Huellenseite und Oberflaeche nach einem neuen
+    Passwort oder dem Einspielen dazu sagen. Leer, wenn es keinen Schluessel
+    gab. ``herkunft`` nennt beim Einspielen das Archiv, etwa
+    ``' aus der Sicherung'``: Gezaehlt sind nur dessen Schluessel."""
     if not anzahl:
         return ''
     if anzahl == 1:
-        return ('1 Zugriffsschlüssel wurde gelöscht. Das Programm, das ihn benutzt, '
-                'braucht einen neuen.')
-    return (f'{anzahl} Zugriffsschlüssel wurden gelöscht. Programme, die einen davon '
-            'benutzen, brauchen einen neuen.')
+        return (f'1 Zugriffsschlüssel{herkunft} wurde gelöscht. Das Programm, das ihn '
+                'benutzt, braucht einen neuen.')
+    return (f'{anzahl} Zugriffsschlüssel{herkunft} wurden gelöscht. Programme, die einen '
+            'davon benutzen, brauchen einen neuen.')
 
 
 def alle_loeschen() -> int:

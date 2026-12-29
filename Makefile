@@ -86,6 +86,7 @@ kern:
 	  tests/test_hausrechnung_einheit.py \
 	  tests/test_nicht_berechnet_wohnungsrechnung.py \
 	  tests/test_heizrechnung_ohne_verbrauch.py \
+	  tests/test_leerstand_ohne_hauptzaehler.py \
 	  -q --no-header \
 	  --cov=nebenkostenfix.rechenkern --cov-branch --cov-report=term-missing --cov-fail-under=95
 

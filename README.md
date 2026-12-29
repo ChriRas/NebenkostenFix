@@ -386,6 +386,10 @@ Vor dem Ersetzen prüft die Anwendung jede Prüfsumme und sichert den aktuellen 
 Schemastand. Ein Archiv aus einer neueren Version lehnt sie ab. Angemeldete Geräte gelten
 danach nicht mehr, in der Desktop-App melden Sie sich einmal neu an.
 
+Auch Zugriffsschlüssel gelten danach nicht mehr, weder die bisherigen noch die aus dem
+Archiv. Programme, die einen benutzen, etwa ein MCP-Server oder ein Skript, brauchen einen
+neuen: Einstellungen → Konto → Zugriffsschlüssel. Für einen Umzug gilt dasselbe.
+
 Eine Sicherung auf derselben Platte schützt nicht vor einem Plattenschaden. Kopieren Sie sie
 deshalb auf einen anderen Rechner oder eine externe Platte, oder tragen Sie ein zweites Ziel
 in `BACKUP_ZIELE` ein.
@@ -404,8 +408,9 @@ Richtung.
 
 Große Pakete lädt der Browser in Stücken hoch. Nach einem Abbruch geht es an derselben
 Stelle weiter. Unter Docker können Sie das Paket auch nach `daten/import/` legen. Nicht im
-Paket sind Sitzungsschlüssel, Sicherungsziele und Anmeldesperren. Angemeldete Geräte
-übernimmt das Einspielen nicht, in der Desktop-App melden Sie sich einmal neu an.
+Paket sind Sitzungsschlüssel, Sicherungsziele und Anmeldesperren. Angemeldete Geräte und
+Zugriffsschlüssel übernimmt das Einspielen nicht. In der Desktop-App melden Sie sich einmal
+neu an.
 
 ### Daten aus Excel übernehmen
 

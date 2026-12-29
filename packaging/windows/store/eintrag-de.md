@@ -25,13 +25,12 @@ Die Nebenkostenabrechnung für private Vermieter. Kostenlos, und Ihre Daten blei
 
 ## Neuerungen in dieser Version
 
-Version 0.26.5: Korrekturen an der Abrechnung, an Mietzeiten und am Zählerwechsel. Die Datenbank wandert nicht. Ihre festgesetzten Abrechnungen bleiben unverändert, zeigen aber den Hinweis „Nach älterem Regelstand erstellt“, weil sich zwei Rechenregeln geändert haben.
+Version 0.27.0: Kosten zu gleichen Teilen je Wohnung verteilen, dazu drei Korrekturen. Die Datenbank wandert beim ersten Start, Ihre Daten bleiben erhalten. Ihre festgesetzten Abrechnungen bleiben unverändert, zeigen aber den Hinweis „Nach älterem Regelstand erstellt“, weil sich der Ausweis des Vermieteranteils geändert hat.
 
-- Behoben: „Wird diesem Mieter nicht berechnet“ gilt jetzt auch für Rechnungen, die der Wohnung zugeordnet sind. Bisher zahlte der Mieter sie voll.
-- Behoben: Eine Heizrechnung aus einer Zeit ohne Verbrauch, etwa für eine Wartung im Juli, verhindert die Abrechnung nicht mehr. Sie wird nach Wohnfläche verteilt.
-- Behoben: Wohnt in einer Wohnung zur selben Zeit schon jemand, fragt die App beim Speichern eines Mieters nach. So fällt ein vergessenes Auszugsdatum auf.
-- Behoben: Endstand und Anfangsstand eines Zählerwechsels lassen sich nicht mehr einzeln löschen. Bisher stimmte danach der Verbrauch nicht mehr.
-- Behoben: „Jahr abrechnen“ bricht nicht mehr ab, wenn bei einer alten Rechnung das Ende des Zeitraums vor dem Beginn liegt, und nennt diese Rechnung.
+- Neu: Umlage nach Wohneinheiten im Kostenprofil. Jede Wohnung trägt den gleichen Anteil, etwa an Hauswart oder Winterdienst. Leere und selbst genutzte Wohnungen zählen mit, ihr Anteil bleibt bei Ihnen.
+- Behoben: Der Verbrauch einer leeren oder selbst genutzten Wohnung steht auch ohne Hauptzähler als Vermieteranteil auf der Abrechnung. Die Beträge der Mieter ändern sich nicht.
+- Behoben: Eine ältere Sicherung macht gelöschte Zugriffsschlüssel nicht wieder gültig. Nach dem Einspielen brauchen Programme mit Zugriffsschlüssel einen neuen.
+- Behoben: Abrechnungen eines gelöschten Mietverhältnisses, die Sie noch aufbewahren müssen, lassen sich nicht mehr einzeln löschen.
 
 ## Produktmerkmale
 

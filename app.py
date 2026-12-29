@@ -1697,6 +1697,14 @@ def save_haushaltsgroesse(tenant_id):
 @app.route('/api/haushaltsgroessen/<int:id>', methods=['DELETE'])
 def delete_haushaltsgroesse(id):
     eintrag = Haushaltsgroesse.query.get_or_404(id)
+    # Die Haushaltsgroesse eines gesperrten Mietverhaeltnisses traegt den
+    # Personenschluessel der Mitmieter; ohne sie zaehlte der Haushalt als
+    # eine Person. Geloescht wird sie erst nach Fristablauf, siehe
+    # delete_billing_report.
+    sperre = _gesperrt_text(
+        eintrag.tenant, 'Seine Haushaltsgrößen lassen sich deshalb nicht löschen.')
+    if sperre:
+        return jsonify({'error': sperre}), 409
     db.session.delete(eintrag)
     db.session.commit()
     return jsonify({'message': 'Haushaltsgröße gelöscht'}), 200
@@ -1867,6 +1875,11 @@ def save_vorauszahlung_soll(tenant_id):
 @app.route('/api/vorauszahlung_soll/<int:id>', methods=['DELETE'])
 def delete_vorauszahlung_soll(id):
     eintrag = VorauszahlungSoll.query.get_or_404(id)
+    # Aufbewahrungspflicht (R-DSGVO-02), siehe delete_billing_report.
+    sperre = _gesperrt_text(
+        eintrag.tenant, 'Sein Vorauszahlungs-Soll lässt sich deshalb nicht löschen.')
+    if sperre:
+        return jsonify({'error': sperre}), 409
     db.session.delete(eintrag)
     db.session.commit()
     return jsonify({'message': 'Soll gelöscht'}), 200
@@ -1928,6 +1941,11 @@ def save_kaltmiete_soll(tenant_id):
 @app.route('/api/kaltmiete_soll/<int:id>', methods=['DELETE'])
 def delete_kaltmiete_soll(id):
     eintrag = KaltmieteSoll.query.get_or_404(id)
+    # Aufbewahrungspflicht (R-DSGVO-02), siehe delete_billing_report.
+    sperre = _gesperrt_text(
+        eintrag.tenant, 'Seine Kaltmiete lässt sich deshalb nicht löschen.')
+    if sperre:
+        return jsonify({'error': sperre}), 409
     db.session.delete(eintrag)
     db.session.commit()
     return jsonify({'message': 'Soll gelöscht'}), 200
@@ -4939,6 +4957,15 @@ def get_tenant_billing_reports(id):
 @app.route('/api/billing/reports/<int:id>', methods=['DELETE'])
 def delete_billing_report(id):
     report = TenantBillingReport.query.get_or_404(id)
+    # Die Abrechnungen eines gesperrten Mietverhaeltnisses unterliegen der
+    # Aufbewahrungspflicht (R-DSGVO-02). Einziger vorgesehener Loeschweg ist
+    # ``mieter_daten.abgelaufene_loeschen`` nach Fristablauf, ueber die
+    # Kaskade des Mieters. Gefragt wird vor der Nachberechnung: der Rat,
+    # erst sie zu loeschen, fuehrte sonst nur zur naechsten Absage.
+    sperre = _gesperrt_text(
+        report.tenant, 'Seine Abrechnungen lassen sich deshalb nicht löschen.')
+    if sperre:
+        return jsonify({'error': sperre}), 409
     # Die Nachberechnung verweist auf ihr Original; ohne es stuende sie
     # ohne Bezug da. Erst sie loeschen, dann das Original.
     if TenantBillingReport.query.filter_by(ursprung_id=report.id).first():

@@ -7489,7 +7489,9 @@ async function sicherungEinspielen(knopf) {
     if (!await frage(
         `Sicherung '${name}' einspielen?\n\n` +
         'Datenbank und Belege werden vollständig durch den Inhalt des Archivs ersetzt. ' +
-        'Der heutige Stand wird vorher selbst gesichert. Weiter?', 'Einspielen')) {
+        'Der heutige Stand wird vorher selbst gesichert.\n\n' +
+        'Alle Zugriffsschlüssel werden dabei gelöscht. Programme, die einen benutzen, ' +
+        'brauchen danach einen neuen. Weiter?', 'Einspielen')) {
         return;
     }
     try {
@@ -7505,12 +7507,15 @@ async function sicherungEinspielen(knopf) {
         } else {
             showSuccess('Sicherung eingespielt. Alle Daten stehen auf dem Stand des Archivs.');
         }
+        // Eigene Meldung neben der Warnung, nicht an ihrer Stelle.
+        if (bericht.schluessel_hinweis) showSuccess(bericht.schluessel_hinweis);
         if (bericht.sicherheitskopie) {
             console.info('Der vorherige Stand liegt in', bericht.sicherheitskopie);
         }
         // Die Ansicht zeigt noch die alten Daten -- die Seite holt sich nach
-        // dem Austausch alles frisch.
-        setTimeout(() => location.reload(), 2500);
+        // dem Austausch alles frisch. Mit dem Hinweis zu den Schlüsseln erst,
+        // wenn die Meldungen abgelaufen sind (zeigeMeldung: 6 Sekunden).
+        setTimeout(() => location.reload(), bericht.schluessel_hinweis ? 6000 : 2500);
     } catch (e) {
         showError(meldungZu(e, 'Das Einspielen ist abgebrochen. Ihre Daten sind unverändert.'));
     }
@@ -7776,6 +7781,7 @@ async function umzugUebernehmen() {
         });
         meldung.textContent = `Übernommen: ${window.umzugPaket.anzahl(bericht.zeilen, 'Datensatz', 'Datensätze')} und ` +
             `${window.umzugPaket.anzahl(bericht.belege, 'Beleg', 'Belege')}. ` +
+            (bericht.schluessel_hinweis ? `${bericht.schluessel_hinweis} ` : '') +
             // NK-201: das Paket kann ohne Konto liegen — dann faehrt die
             // App offen weiter, sonst meldet sie sich wie bisher an.
             (bericht.anmelden
@@ -7783,7 +7789,8 @@ async function umzugUebernehmen() {
                 : bericht.ohne_anmeldung
                     ? 'Das Paket enthält kein Konto. Die App öffnet sich ohne Anmeldung.'
                     : 'Das Paket enthält kein Konto. Legen Sie jetzt eines an oder fahren Sie ohne Anmeldung fort.');
-        setTimeout(() => { location.href = '/login'; }, 3500);
+        // Mit dem Hinweis zu den Schlüsseln stehen vier Sätze da: länger lesen lassen.
+        setTimeout(() => { location.href = '/login'; }, bericht.schluessel_hinweis ? 8000 : 3500);
     } catch (e) {
         meldung.textContent = '';
         showError(meldungZu(e, 'Die Übernahme ist abgebrochen. Ihre Daten sind unverändert.'));

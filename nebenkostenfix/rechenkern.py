@@ -133,6 +133,8 @@ Der Zaehlerweg -- 'direkt' und 'nur_allgemein'
                   'direkt' mit eigenem Zaehler
                       -> Eigenverbrauch * Preis (ohne Allgemein-Anteil, weil
                          ohne Hauptzaehler niemand weiss, wie gross er ist)
+                      -> der Verbrauch leerer und eigengenutzter Wohnungen
+                         * Preis steht im Vermieteranteil (R-NUM-05)
                   sonst
                       -> 0,00 EUR, "Entfaellt, da kein Hauptzaehler existiert"
 
@@ -4597,6 +4599,21 @@ def rechne(vorgang: Vorgang) -> dict:
                         cost_per_unit = NULL
                     else:
                         cost_per_unit = inv.betrag / dec(sum_sub_consumption) if sum_sub_consumption > 0 else NULL
+
+                    # Wie mit Hauptzaehler (F-120): der Verbrauch einer leeren
+                    # oder eigengenutzten Wohnung steht im Nenner, den kein
+                    # Mieter zahlt. Er bleibt beim Vermieter und wird
+                    # ausgewiesen (R-NUM-05), zum selben Preis je Einheit.
+                    if billing_type == 'direkt':
+                        anteil = _vermieterverbrauchsanteil(
+                            vorgang, f"{cat.name} (Verbrauch der Wohnung)", inv,
+                            inv.betrag, sum_sub_consumption,
+                            _je_wohnung(all_sub_meters), unit, None,
+                            gemessen=True, fenster=(overlap_von, overlap_bis),
+                            preise=((preis_ht_eff, preis_nt_eff)
+                                    if preis_ht_eff is not None else None))
+                        if anteil:
+                            vermieter_positionen.append(anteil)
 
                     if billing_type == 'direkt' and tenant_meter:
                         tenant_detail = verbrauch_zusammen(tenant_meter, overlap_von, overlap_bis)

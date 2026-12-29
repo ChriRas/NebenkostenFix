@@ -539,6 +539,182 @@ def test_der_umzug_nennt_die_geraete_nicht_als_abweichung(bestand, tmp_path):
                for zeile in bericht['nicht_im_paket'])
 
 
+# --- Zugriffsschlüssel überleben das Einspielen nicht ---------------------------------
+
+def _angemeldet(app, passwort=ALT_PASS):
+    client = app.test_client()
+    assert _anmelden(client, passwort=passwort).status_code == 200
+    return client
+
+
+def _schluessel(client, name='Fiktives Programm'):
+    antwort = client.post('/api/zugriffsschluessel', json={'name': name, 'umfang': 'lesen'})
+    assert antwort.status_code == 201
+    return antwort.get_json()['schluessel']
+
+
+def _mit_schluessel(app, schluessel):
+    """Status einer Leseanfrage ohne Sitzung, nur mit dem Schlüssel."""
+    return app.test_client().get(
+        '/api/properties', headers={'Authorization': f'Bearer {schluessel}'}).status_code
+
+
+def _sichern(client):
+    antwort = client.post('/api/backup/erstellen', json={})
+    assert antwort.status_code == 201, antwort.get_data(as_text=True)
+    return antwort.get_json()['name']
+
+
+def _einspielen(client, name):
+    from nebenkostenfix.models import db
+    antwort = client.post('/api/backup/einspielen', json={'name': name})
+    assert antwort.status_code == 200, antwort.get_data(as_text=True)
+    db.session.remove()
+    return antwort.get_json()
+
+
+def _paket_bereitlegen(bestand, tmp_path):
+    """Ein Umzugspaket vom jetzigen Stand im Importordner, liefert den Auftrag."""
+    paket = _paket(bestand, tmp_path)
+    umzug.importordner(bestand.app).mkdir(parents=True, exist_ok=True)
+    shutil.copy2(paket, umzug.importordner(bestand.app) / paket.name)
+    return {'importordner': paket.name, 'bestaetigung': 'ERSETZEN'}
+
+
+def _uebernehmen(client, auftrag):
+    from nebenkostenfix.models import db
+    antwort = client.post('/api/umzug/uebernehmen', json=auftrag)
+    assert antwort.status_code == 200, antwort.get_data(as_text=True)
+    db.session.remove()
+    return antwort.get_json()
+
+
+def test_eine_eingespielte_sicherung_bringt_keinen_zugriffsschluessel_mit(bestand):
+    client = _angemeldet(bestand.app)
+    alter = _schluessel(client)
+    name = _sichern(client)
+    assert _mit_schluessel(bestand.app, alter) == 200
+
+    bericht = _einspielen(client, name)
+
+    assert _mit_schluessel(bestand.app, alter) == 401
+    assert bericht['schluessel_geloescht'] == 1
+    assert bericht['schluessel_hinweis'].startswith(
+        '1 Zugriffsschlüssel aus der Sicherung wurde gelöscht.')
+    # Gegenprobe: Ein danach angelegter Schlüssel gilt.
+    neuer = _schluessel(_angemeldet(bestand.app))
+    assert _mit_schluessel(bestand.app, neuer) == 200
+
+
+def test_eine_aeltere_sicherung_belebt_keinen_geloeschten_schluessel(bestand):
+    """Der Passwortwechsel löscht den Schlüssel; die Sicherung von vorher
+    kennt ihn noch und machte ihn wieder gültig."""
+    client = _angemeldet(bestand.app)
+    alter = _schluessel(client)
+    name = _sichern(client)
+    neues_passwort = 'neues-fiktives-passwort-2'
+    assert client.put('/api/konto/passwort', json={
+        'altes_passwort': ALT_PASS, 'neues_passwort': neues_passwort}).status_code == 200
+    assert _mit_schluessel(bestand.app, alter) == 401
+
+    _einspielen(client, name)
+
+    assert _mit_schluessel(bestand.app, alter) == 401
+    neuer = _schluessel(_angemeldet(bestand.app))
+    assert _mit_schluessel(bestand.app, neuer) == 200
+
+
+def test_ein_abgebrochenes_einspielen_belebt_weder_schluessel_noch_geraet(
+        bestand, tmp_path, monkeypatch):
+    """Die Datenbank ist schon getauscht, wenn die Belege scheitern (volle
+    Platte, gesperrte Datei). Auch dann gilt nichts aus dem Archiv."""
+    from nebenkostenfix.models import db
+    client = _angemeldet(bestand.app)
+    alter = _schluessel(client)
+    _angemeldetes_geraet()
+    sicherung = backup.sicherung_erstellen(bestand.app, tmp_path)
+    assert client.put('/api/konto/passwort', json={
+        'altes_passwort': ALT_PASS,
+        'neues_passwort': 'neues-fiktives-passwort-2'}).status_code == 200
+    assert _mit_schluessel(bestand.app, alter) == 401
+
+    def platte_voll(quelle, ziel):
+        raise OSError('Platte voll')
+    monkeypatch.setattr(backup, '_belege_ersetzen', platte_voll)
+    with pytest.raises(OSError, match='Platte voll'):
+        backup.sicherung_einspielen(bestand.app, sicherung)
+    db.session.remove()
+
+    assert _mit_schluessel(bestand.app, alter) == 401
+    zeilen = backup.zaehlwerte(backup.datenbankpfad(bestand.app))
+    assert {t: zeilen[t] for t in GERAETE_TABELLEN} == dict.fromkeys(GERAETE_TABELLEN, 0)
+
+
+def test_ein_umzugspaket_bringt_keinen_zugriffsschluessel_mit(bestand, tmp_path):
+    client = _angemeldet(bestand.app)
+    alter = _schluessel(client)
+    _schluessel(client, 'Zweites fiktives Programm')
+    auftrag = _paket_bereitlegen(bestand, tmp_path)
+
+    bericht = _uebernehmen(client, auftrag)
+
+    assert _mit_schluessel(bestand.app, alter) == 401
+    assert bericht['tabellen']['api_schluessel'] == 0
+    # Kein Verlust, den der Bericht melden müsste: Das Einspielen leert sie immer.
+    assert 'api_schluessel' not in bericht['abweichend']
+    assert bericht['schluessel_geloescht'] == 2
+    assert bericht['schluessel_hinweis'].startswith(
+        '2 Zugriffsschlüssel aus dem Paket wurden gelöscht.')
+    assert any(zeile.startswith('Zugriffsschlüssel übernimmt das Einspielen nicht')
+               for zeile in bericht['nicht_im_paket'])
+    neuer = _schluessel(_angemeldet(bestand.app))
+    assert _mit_schluessel(bestand.app, neuer) == 200
+
+
+def test_ein_aelteres_umzugspaket_belebt_keinen_geloeschten_schluessel(bestand, tmp_path):
+    client = _angemeldet(bestand.app)
+    alter = _schluessel(client)
+    auftrag = _paket_bereitlegen(bestand, tmp_path)
+    assert client.put('/api/konto/passwort', json={
+        'altes_passwort': ALT_PASS,
+        'neues_passwort': 'neues-fiktives-passwort-2'}).status_code == 200
+
+    _uebernehmen(client, auftrag)
+
+    assert _mit_schluessel(bestand.app, alter) == 401
+
+
+def test_ohne_schluessel_im_archiv_steht_kein_hinweis_im_bericht(bestand, tmp_path):
+    client = _angemeldet(bestand.app)
+    auftrag = _paket_bereitlegen(bestand, tmp_path)
+    eingespielt = _einspielen(client, _sichern(client))
+    uebernommen = _uebernehmen(client, auftrag)
+    for bericht in (eingespielt, uebernommen):
+        assert bericht['schluessel_geloescht'] == 0
+        assert bericht['schluessel_hinweis'] == ''
+
+
+@pytest.mark.parametrize('mit_schluessel', [True, False])
+@pytest.mark.parametrize('befehl', [('backup', 'restore'), ('umzug', 'import')])
+def test_die_kommandozeile_nennt_geloeschte_schluessel(bestand, tmp_path, befehl, mit_schluessel):
+    from nebenkostenfix.models import db
+    if mit_schluessel:
+        schluessel = _schluessel(_angemeldet(bestand.app))
+    archiv = backup.sicherung_erstellen(bestand.app, tmp_path)
+
+    ergebnis = bestand.app.test_cli_runner().invoke(args=[*befehl, str(archiv), '--ja'])
+    db.session.remove()
+
+    assert ergebnis.exit_code == 0, ergebnis.output
+    herkunft = 'aus dem Paket' if befehl[0] == 'umzug' else 'aus der Sicherung'
+    assert (f'1 Zugriffsschlüssel {herkunft} wurde gelöscht.'
+            in ergebnis.stdout) is mit_schluessel
+    if befehl[0] == 'umzug':
+        json.loads(ergebnis.stdout)  # die Ausgabe bleibt lesbares JSON
+    if mit_schluessel:
+        assert _mit_schluessel(bestand.app, schluessel) == 401
+
+
 def test_vorhandene_vermieterwerte_bleiben(bestand, tmp_path, monkeypatch):
     from nebenkostenfix.models import Vermieterdaten, db
     db.session.add(Vermieterdaten(name='Schon eingetragen'))
