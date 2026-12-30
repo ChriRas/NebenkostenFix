@@ -1234,6 +1234,7 @@ async function kategorienPruefen() {
         + 'let katalogHilfe = null; let letzteKategorien = [];'
         + funktion('ladeKatalogHilfe') + funktion('nummernVorschlag')
         + funktion('ladeKostenarten') + funktion('kategorieZeile')
+        + funktion('standardName') + funktion('standardZaehlerHinweis')
         + funktion('openKategorieModal') + funktion('closeKategorieModal') + funktion('saveKategorie');
     const lauf = (felder, antworten) => {
         const aufrufe = [];
@@ -1245,6 +1246,8 @@ async function kategorienPruefen() {
                 if (!felder[id].classList) felder[id].classList = { add() {}, remove() {} };
                 return felder[id];
             },
+            // Die Namen der Umlageschlüssel stehen als Optionen in index.html.
+            querySelector: wahl => wahl.includes('"qm"') ? { textContent: 'Umlage nach Wohnfläche' } : null,
         };
         const holen = (url, opt = {}) => {
             aufrufe.push({ url, methode: opt.method || 'GET', koerper: opt.body });
@@ -1283,10 +1286,10 @@ async function kategorienPruefen() {
 
     const liste = lauf({}, [[{ id: 3, name: 'Hauswart <b>x</b>', betrkv_nr: 14, betrkv_bezeichnung: 'Kosten für den Hauswart', allocation_method: 'qm', requires_meter: true, rechnungen: 2, zaehler_anzahl: 1 }]]);
     await liste.fns.ladeKostenarten();
-    pruefe('Phase 54: die Tabelle zeigt Nummer, amtliche Bezeichnung und Zähler — und maskiert den Namen',
+    pruefe('Phase 54: die Tabelle zeigt Nummer, amtliche Bezeichnung, Standard-Umlageschlüssel und Zähler — und maskiert den Namen',
         liste.felder['kategorien-liste'].innerHTML.includes('&lt;b&gt;x&lt;/b&gt;')
         && /Nr\. 14 · Kosten für den Hauswart/.test(liste.felder['kategorien-liste'].innerHTML)
-        && !/Umlage nach Wohnfläche/.test(liste.felder['kategorien-liste'].innerHTML)
+        && /Umlage nach Wohnfläche/.test(liste.felder['kategorien-liste'].innerHTML)
         && /Zähler \(1\)/.test(liste.felder['kategorien-liste'].innerHTML)
         && liste.felder['kategorien-liste'].innerHTML.includes('openKategorieModal(3)')
         && liste.felder['kategorien-liste'].innerHTML.includes('loescheKategorie(3)'));
@@ -1315,13 +1318,13 @@ async function kategorienPruefen() {
         leerName.aufrufe.length === 0 && leerName.meldungen.length === 1
         && ohneNummer.aufrufe.length === 0 && ohneNummer.meldungen.length === 1);
 
-    const sonstige = lauf({ 'kategorie-name': { value: 'Eigenbrötlerei' }, 'kategorie-nr': { value: '17' }, 'kategorie-zaehler': { checked: false } }, [{}, []]);
+    const sonstige = lauf({ 'kategorie-name': { value: 'Eigenbrötlerei' }, 'kategorie-nr': { value: '17' }, 'kategorie-zaehler': { checked: false }, 'kategorie-standard': { value: 'einheit' } }, [{}, []]);
     await sonstige.fns.saveKategorie();
     const koerper = sonstige.aufrufe.length === 2 ? JSON.parse(sonstige.aufrufe[0].koerper) : {};
     pruefe('Phase 54: Nr. 17 geht nur mit Bestätigung (R-KAT-02) hinaus',
         sonstige.aufrufe.length === 2 && sonstige.aufrufe[0].url === '/api/categories'
         && sonstige.aufrufe[0].methode === 'POST' && koerper.betrkv_nr === 17
-        && koerper.name === 'Eigenbrötlerei' && koerper.allocation_method === undefined);
+        && koerper.name === 'Eigenbrötlerei' && koerper.allocation_method === 'einheit');
 
     const aenderung = lauf({ 'kategorie-id': { value: '4' }, 'kategorie-name': { value: 'Quartierservice' }, 'kategorie-nr': { value: '14' }, 'kategorie-zaehler': { checked: false } }, [{}, []]);
     await aenderung.fns.saveKategorie();
