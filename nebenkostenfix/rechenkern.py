@@ -1196,14 +1196,24 @@ def _zeitraeume(spannen: list[str]) -> str:
 #: aller Zaehler gemessen. Uebersteigt die Summe der Wohnungszaehler in einem
 #: Abschnitt den Hauptzaehler, ist der Allgemeinverbrauch dort rechnerisch
 #: negativ.
-#: Angesetzt wird dann 0; still darf das nicht geschehen, weil die Kosten
-#: des Allgemeinverbrauchs so beim Vermieter bleiben.
+#: Angesetzt wird dann 0; still darf das nicht geschehen. ``folge`` sagt, was
+#: das fuer die Betraege heisst: Stimmt die Rechnung insgesamt, faellt nur in
+#: diesem Abschnitt kein Allgemeinanteil an. Messen die Wohnungszaehler auch
+#: ueber die ganze Rechnung mehr, sind sie der Preisfuss.
+FOLGE_KEIN_ALLGEMEINANTEIL = "auf die Mieter wird dafür kein Allgemeinanteil verteilt."
+FOLGE_WOHNUNGEN_DARUEBER = (
+    "auch über den ganzen Rechnungszeitraum messen die Wohnungszähler mehr. Verteilt wird "
+    "deshalb im Verhältnis der Wohnungszähler, zusammen höchstens der Rechnungsbetrag.")
+FOLGE_TARIF_DARUEBER = (
+    "in mindestens einem Tarif messen die Wohnungszähler auch über den ganzen "
+    "Rechnungszeitraum mehr. Den Preis dieses Tarifs bestimmt deshalb ihre Summe, damit "
+    "zusammen höchstens der Rechnungsbetrag verteilt wird.")
 HINWEIS_ALLGEMEIN_NEGATIV = (
     "W-ZAEHLER-ALLGEMEIN-NEGATIV · Für „{kategorie}“ zeigen die "
     "Wohnungszähler im Zeitraum {beginn} – {ende} zusammen "
     "mehr Verbrauch als der Hauptzähler {zaehler}: Der Allgemeinverbrauch"
-    "{register} wäre rechnerisch {menge} {einheit}. Angesetzt wird 0 — auf "
-    "die Mieter wird dafür kein Allgemeinanteil verteilt. Das entsteht "
+    "{register} wäre rechnerisch {menge} {einheit}. Angesetzt wird 0 — {folge} "
+    "Das entsteht "
     "meist, wenn Haupt- und Wohnungszähler an verschiedenen Tagen abgelesen "
     "wurden und der Verbrauch dazwischen geschätzt wird. Lesen Sie alle "
     "Zähler am selben Tag ab — beim Mieterwechsel am Einzugs- bzw. "
@@ -4096,9 +4106,9 @@ def rechne(vorgang: Vorgang) -> dict:
         sum_sub_consumption = 0
         cost_per_unit = NULL
         # Preisfuss: der Hauptzaehlerverbrauch des vollen Rechnungszeitraums
-        # (NK-097). Wird nur im Zhaehlerzweig gesetzt, das Zuruecksetzen
-        # verhindert, dass eine vorige Rechnung hineinleckt (F-19).
-        rechnung_main_consumption = 0
+        # (NK-097), mindestens die Summe der Wohnungszaehler. Wird nur im
+        # Zaehlerzweig gesetzt, das Zuruecksetzen verhindert, dass eine vorige Rechnung hineinleckt (F-19).
+        preisfuss = 0
         # NK-105 (D-63): haengt an der Kostenart ein Zaehler? Frisch je
         # Rechnung gesetzt, damit nichts aus der vorigen hineinleckt (F-19).
         hat_zaehler = zaehler_vorhanden(vorgang, cat.id)
@@ -4446,7 +4456,10 @@ def rechne(vorgang: Vorgang) -> dict:
                     # Einheit -- und vier Quartale ergaeben das Vierfache.
                     # Nur so addieren sich die Abschnitte wieder zum
                     # Rechnungsbetrag; der volle Verbrauch steht deshalb als
-                    # eigener Schluessel in den Zaehlerdetails.
+                    # eigener Schluessel in den Zaehlerdetails. Messen die
+                    # Wohnungszaehler zusammen mehr als der Hauptzaehler, ist
+                    # ihre Summe der Preisfuss: sonst zahlten alle zusammen
+                    # mehr als den Rechnungsbetrag.
                     # Dieselbe Ablesung liefert seit NK-055 auch die
                     # Zeitraumpruefung des Preisfusses (Risiko 8): beruht
                     # der Preis auf hochgerechnetem Verbrauch, weil die
@@ -4469,18 +4482,31 @@ def rechne(vorgang: Vorgang) -> dict:
                     # des Rechnungszeitraums -- derselbe Preisfuss wie beim
                     # Mischpreis. Fuellt ``tarifpreise`` (NULL, NULL)
                     # zurueck, gilt der Einheitstarif weiter.
+                    # Der Preisfuss gilt dann je Register. Ob es ein Dualtarif
+                    # ist, sagt allein der Hauptzaehler.
+                    unter = [verbrauch_in(m, inv.beginn, inv.ende_grenze)
+                             for m in all_sub_meters]
+                    sum_sub_consumption = sum(d['consumption'] for d in unter)
+                    # In Decimal: 51,0 + 84,8 + 37,4 liegt als float knapp
+                    # ueber 173,2 und hiesse sonst "mehr als der Hauptzaehler".
+                    preisfuss = float(max(dec(rechnung_main_consumption),
+                                          sum(dec(d['consumption']) for d in unter)))
+                    fuss_ht, fuss_nt = haupt_ht, haupt_nt = (
+                        dec(rechnung_main_detail['ht']), dec(rechnung_main_detail['nt']))
+                    if haupt_ht > 0 and haupt_nt > 0:
+                        fuss_ht = max(haupt_ht, sum(dec(d['ht']) for d in unter))
+                        fuss_nt = max(haupt_nt, sum(dec(d['nt']) for d in unter))
                     preis_ht_eff, preis_nt_eff = tarifpreise(
-                        inv.betrag,
-                        dec(rechnung_main_detail['ht']),
-                        dec(rechnung_main_detail['nt']),
-                        inv.preis_ht, inv.preis_nt)
+                        inv.betrag, fuss_ht, fuss_nt, inv.preis_ht, inv.preis_nt)
+                    wohnungen_darueber = (
+                        preisfuss > rechnung_main_consumption if preis_ht_eff is None
+                        else (fuss_ht, fuss_nt) != (haupt_ht, haupt_nt))
 
                     if preis_ht_eff is not None:
                         cost_per_unit = NULL
                     else:
                         cost_per_unit = (
-                            inv.betrag / dec(rechnung_main_consumption)
-                            if rechnung_main_consumption > 0 else NULL)
+                            inv.betrag / dec(preisfuss) if preisfuss > 0 else NULL)
 
                     # Der Allgemeinverbrauch der ganzen Rechnung (D-73: nie
                     # negativ). Seit NK-213 stehen Haus, Wohnungen und
@@ -4489,9 +4515,6 @@ def rechne(vorgang: Vorgang) -> dict:
                     # wurden bis dahin die im Fenster geschaetzten Mengen.
                     main_detail = verbrauch_in(main_meter, inv.beginn, inv.ende_grenze)
                     main_consumption = main_detail['consumption']
-                    unter = [verbrauch_in(m, inv.beginn, inv.ende_grenze)
-                             for m in all_sub_meters]
-                    sum_sub_consumption = sum(d['consumption'] for d in unter)
                     allgemein_consumption = max(0, main_consumption - sum_sub_consumption)
                     if preis_ht_eff is not None:
                         allgemein_voll = (
@@ -4540,7 +4563,10 @@ def rechne(vorgang: Vorgang) -> dict:
                             ende=(e - timedelta(days=1)).strftime('%d.%m.%Y'),
                             register=register,
                             menge=f"{roh_menge:.1f}".replace('.', ','),
-                            einheit=unit))
+                            einheit=unit,
+                            folge=(FOLGE_KEIN_ALLGEMEINANTEIL if not wohnungen_darueber
+                                   else FOLGE_WOHNUNGEN_DARUEBER if preis_ht_eff is None
+                                   else FOLGE_TARIF_DARUEBER)))
 
                     # Ausgewiesen wird der Vermieteranteil im selben Fenster
                     # wie die Mieterzeile (F-128): keine Abrechnung zeigt
@@ -4561,7 +4587,7 @@ def rechne(vorgang: Vorgang) -> dict:
                     if billing_type == 'direkt':
                         anteil = _vermieterverbrauchsanteil(
                             vorgang, f"{cat.name} (Verbrauch der Wohnung)", inv,
-                            inv.betrag, rechnung_main_consumption,
+                            inv.betrag, preisfuss,
                             _je_wohnung(all_sub_meters), unit, None,
                             gemessen=True, fenster=(overlap_von, overlap_bis),
                             preise=((preis_ht_eff, preis_nt_eff)
@@ -4701,9 +4727,15 @@ def rechne(vorgang: Vorgang) -> dict:
                         'cost': runde(tenant_direct_cost)
                     })
                 else:
+                    # Der Nachweis zeigt den Hauptzaehler; ohne den Zusatz
+                    # liesse sich der Betrag damit nicht nachrechnen.
+                    nenner = (f", verteilt nach der Summe aller Wohnungen "
+                              f"({menge_text(sum_sub_consumption)} {unit})"
+                              if wohnungen_darueber and preis_ht_eff is None else "")
                     sub_items.append({
                         'type': 'eigenverbrauch',
-                        'description': eigenverbrauch_text(tenant_consumption, unit, tenant_detail),
+                        'description': eigenverbrauch_text(
+                            tenant_consumption, unit, tenant_detail) + nenner,
                         'cost': runde(tenant_direct_cost)
                     })
                     sub_desc = f"Anteil Allgemein (Haus gesamt: {menge_text(allgemein_consumption)} {unit}, Anteil: {this_tenant_days} von {total_person_days} Personentagen{abschnitte_text})"
@@ -4766,10 +4798,11 @@ def rechne(vorgang: Vorgang) -> dict:
                                          if main_meter and main_detail else None),
                     # Der Preisfuss des Einheitspreises: der Gesamtverbrauch
                     # des Hauptzaehlers ueber den vollen Rechnungszeitraum
-                    # (NK-097). Ohne ihn liesse sich cost_per_unit aus den
+                    # (NK-097), oder die Summe der Wohnungszaehler, wenn sie
+                    # hoeher ist. Ohne ihn liesse sich cost_per_unit aus den
                     # geschnittenen Zahlen nicht nachrechnen.
                     'rechnung_main_consumption': (
-                        round(rechnung_main_consumption, 1)
+                        round(preisfuss, 1)
                         if main_meter and main_detail else None),
                     # Beim Einheitstarif der Mischpreis (wie bisher); beim
                     # Dualtarif None -- sein Preis steht bei preis_ht/

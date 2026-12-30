@@ -280,6 +280,12 @@ def test_abrechnung_nach_2026_12_28_nennt_den_vermieteranteil_ohne_hauptzaehler(
     assert REGEL_AENDERUNGEN['2026-12-28'] not in details['regelstand_aenderungen']
 
 
+def test_regelstand_2026_12_30_nennt_die_verteilung_nach_wohnungszaehlern():
+    text = REGEL_AENDERUNGEN['2026-12-30']
+    assert 'im Verhältnis der Wohnungszähler' in text
+    assert 'mehr, als auf der Rechnung steht' in text
+
+
 def test_veraltete_abrechnung_nennt_die_aenderungen_seitdem(auth_client, app_ctx):
     from nebenkostenfix.abrechnung_version import REGEL_AENDERUNGEN
     mieter_id, _, _ = _welt(app_ctx)

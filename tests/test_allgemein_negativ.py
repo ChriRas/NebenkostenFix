@@ -6,11 +6,12 @@ Abrechnungszeitraum und schätzt zwischen den Ablesungen linear. Liegen die
 Ablesetage auseinander, kann die Summe der Wohnungszähler im Fenster den
 Hauptzähler übersteigen. Der Kern setzt die Allgemeinmenge dann auf 0 —
 richtig, eine negative Menge lässt sich nicht verteilen. Er tat das aber
-**still**: Die Zeile zeigte 0,00 € Allgemeinanteil ohne ein Wort, und die
-Kosten des Allgemeinverbrauchs blieben unbemerkt beim Vermieter.
+**still**: Die Zeile zeigte 0,00 € Allgemeinanteil ohne ein Wort.
 
 Jetzt steht die Warnung ``W-ZAEHLER-ALLGEMEIN-NEGATIV`` in der Abrechnung.
-Der Betrag ändert sich nicht — die Methode bleibt, sie wird nur sichtbar.
+Messen die Wohnungszähler auch über die ganze Rechnung mehr, ist ihre Summe
+der Preisfuß. Bis dahin blieb es der Hauptzähler, und die Mieter zahlten
+zusammen mehr als den Rechnungsbetrag.
 
 NK-213 (B6): gemessen wird seither nur zwischen gemeinsamen Ablesungen aller
 Zähler, nicht mehr geschätzt im Fenster. Die Warnung nennt den Abschnitt, der
@@ -24,8 +25,11 @@ warnt nicht mehr, weil dort kein negativer Abschnitt mehr entsteht --
 Die Daten sind synthetisch; jede Zahl ist von Hand nachgerechnet.
 """
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+
+import pytest
 
 from nebenkostenfix.rechenkern import (
     Kategorie,
@@ -223,7 +227,7 @@ def test_gleiche_ursache_fuer_wasser_und_entwaesserung_ist_eine_meldung():
     Meldung, die beide Kostenarten nennt. Andere Meldungen bleiben getrennt."""
     from nebenkostenfix.rechenkern import HINWEIS_ALLGEMEIN_NEGATIV, meldungen_buendeln
     werte = dict(zaehler='WA-1', beginn='01.01.2025', ende='31.12.2025',
-                 register='', menge='-1,3', einheit='m³')
+                 register='', menge='-1,3', einheit='m³', folge='')
     wasser = HINWEIS_ALLGEMEIN_NEGATIV.format(kategorie='Wasserversorgung', **werte)
     abwasser = HINWEIS_ALLGEMEIN_NEGATIV.format(kategorie='Entwässerung', **werte)
     anders = HINWEIS_ALLGEMEIN_NEGATIV.format(kategorie='Strom', **{**werte, 'menge': '-4,0'})
@@ -292,3 +296,113 @@ def test_fallender_stand_steht_in_der_pruefung():
     meldungen = [c.get('message') or '' for c in pruefe(_vorgang(_fallender_annazaehler()))['checks']]
 
     assert any(STAND_FAELLT in m for m in meldungen)
+
+
+# --- Wohnungszähler zusammen über dem Hauptzähler: nie mehr als die Rechnung ---
+
+def _jahr(id, menge, nt=None, **wo):
+    """Ein Zähler, abgelesen nur an den Jahresgrenzen; ``nt`` ist der Niedertarif."""
+    kat = WASSER if nt is None else STROM
+    return _zaehler(id, kat, (Stand(JAHR_BEGINN, 0.0, None if nt is None else 0.0),
+                              Stand(JAHRSGRENZE, menge, nt)), **wo)
+
+
+def _alle(vorgang):
+    """Die Abrechnungen aller Mieter des Hauses."""
+    wohnungen = {w.id: w for w in vorgang.wohnungen}
+    return [rechne(replace(vorgang, mieter=m, wohnung=wohnungen[m.wohnung_id]))
+            for m in vorgang.mieter_der_immobilie]
+
+
+@pytest.mark.parametrize('haupt, bert, erwartet', [
+    (100.0, 30.0, ['650.00', '350.00']),  # 10 m³ allgemein, je zur Hälfte
+    (100.0, 40.0, ['600.00', '400.00']),  # geht genau auf
+    (100.0, 60.0, ['500.00', '500.00']),  # 120 m³ gegen 100 m³
+    (0.0, 60.0, ['500.00', '500.00']),    # Hauptzähler steht
+])
+def test_verteilt_wird_genau_der_rechnungsbetrag(haupt, bert, erwartet):
+    """Anna 60 m³, Rechnung 1000 EUR. Bisher zahlten bei 60 + 60 m³ beide 600 EUR."""
+    zeilen = _alle(_vorgang((_jahr(10, haupt, haupt=True), _jahr(11, 60.0, wohnung_id=1),
+                             _jahr(12, bert, wohnung_id=2))))
+
+    assert [z['total_amount'] for z in zeilen] == [Decimal(b) for b in erwartet]
+
+
+def test_leere_wohnung_und_mieter_tragen_zusammen_die_rechnung():
+    """Berts Wohnung steht leer: 500 EUR Anna, 500 EUR der Vermieter."""
+    vorgang = _vorgang((_jahr(10, 100.0, haupt=True), _jahr(11, 60.0, wohnung_id=1),
+                        _jahr(12, 60.0, wohnung_id=2)))
+    ergebnis = rechne(replace(vorgang, mieter_der_immobilie=vorgang.mieter_der_immobilie[:1]))
+
+    assert ergebnis['total_amount'] == Decimal('500.00')
+    assert ergebnis['landlord_share']['total_amount'] == Decimal('500.00')
+
+
+@pytest.mark.parametrize('haupt', [
+    (60.0, 40.0),    # beide Register liegen darunter
+    (100.0, 40.0),   # nur der Niedertarif, 20 kWh Hochtarif bleiben allgemein
+])
+def test_zweitarif_verteilt_genau_den_rechnungsbetrag(haupt):
+    """Je Wohnung 40 kWh Hoch- und 30 kWh Niedertarif, 0,30 und 0,20 EUR."""
+    vorgang = _vorgang((_jahr(10, haupt[0], haupt[1], haupt=True),
+                        _jahr(11, 40.0, 30.0, wohnung_id=1),
+                        _jahr(12, 40.0, 30.0, wohnung_id=2)), kat=STROM)
+    rechnung = replace(vorgang.rechnungen[0], preis_ht=Decimal('0.30'), preis_nt=Decimal('0.20'))
+    zeilen = _alle(replace(vorgang, rechnungen=(rechnung,)))
+
+    assert [z['total_amount'] for z in zeilen] == [Decimal('500.00')] * 2
+    assert 'in mindestens einem Tarif' in _warnungen(zeilen[0])[0]
+
+
+def test_teilabrechnungen_ergeben_zusammen_die_rechnung():
+    """Zwei Halbjahre ergeben dasselbe wie das ganze Jahr."""
+    zaehler = (_jahr(10, 100.0, haupt=True), _jahr(11, 60.0, wohnung_id=1),
+               _jahr(12, 60.0, wohnung_id=2))
+    halbjahre = ((JAHR_BEGINN, date(2025, 6, 30)), (date(2025, 7, 1), JAHR_ENDE))
+    summe = sum(z['total_amount'] for a, e in halbjahre
+                for z in _alle(_vorgang(zaehler, beginn=a, ende=e)))
+
+    assert summe == Decimal('1000.00')
+
+
+def test_nachweis_und_warnung_nennen_den_preisfuss():
+    """1000 EUR durch 120 m³, nicht durch die 100 m³ des Hauptzählers."""
+    ergebnis = rechne(_vorgang((_jahr(10, 100.0, haupt=True), _jahr(11, 60.0, wohnung_id=1),
+                                _jahr(12, 60.0, wohnung_id=2))))
+    details = ergebnis['line_items'][0]['meter_details']
+
+    assert details['cost_per_unit'] == Decimal('8.3333')
+    assert details['rechnung_main_consumption'] == 120.0
+    assert 'Summe aller Wohnungen (120,0 m³)' in ergebnis['line_items'][0]['sub_items'][0]['description']
+    warnung = _warnungen(ergebnis)[0]
+    assert 'im Verhältnis der Wohnungszähler' in warnung
+    assert 'zusammen höchstens der Rechnungsbetrag' in warnung
+    assert 'kein Allgemeinanteil' not in warnung
+
+
+def test_abschnitt_unter_null_bei_stimmigem_jahr_aendert_den_preis_nicht():
+    """Nur das erste Halbjahr misst negativ, das Jahr hat 10 m³ allgemein."""
+    ergebnis = rechne(_vorgang(_gemeinsam_abgelesen()))
+
+    assert ergebnis['line_items'][0]['meter_details']['cost_per_unit'] == Decimal('10.0000')
+    assert 'im Verhältnis der Wohnungszähler' not in _warnungen(ergebnis)[0]
+
+
+def test_hauptzaehler_ohne_staende_verteilt_nach_den_wohnungszaehlern():
+    """Bisher zahlte dann niemand etwas, die 1000 EUR blieben unerwähnt liegen."""
+    zeilen = _alle(_vorgang((_zaehler(10, WASSER, (), haupt=True), _jahr(11, 60.0, wohnung_id=1),
+                             _jahr(12, 40.0, wohnung_id=2))))
+
+    assert [z['total_amount'] for z in zeilen] == [Decimal('600.00'), Decimal('400.00')]
+    assert _warnungen(zeilen[0])
+
+
+def test_gleichstand_gilt_trotz_gleitkomma_nicht_als_mehr():
+    """51,0 + 84,8 + 37,4 = 173,2 m³; als float liegt die Summe knapp darüber."""
+    assert 51.0 + 84.8 + 37.4 > 173.2
+    ergebnis = rechne(_vorgang((
+        _jahr(10, 173.2, haupt=True), _jahr(11, 51.0, wohnung_id=1),
+        _jahr(12, 84.8, wohnung_id=2), _jahr(13, 37.4, wohnung_id=2))))
+
+    assert 'Summe aller Wohnungen' not in str(ergebnis['line_items'][0]['sub_items'])
+    assert ergebnis['line_items'][0]['tenant_cost'] == Decimal('294.46')
