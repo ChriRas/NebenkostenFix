@@ -1222,6 +1222,17 @@ HINWEIS_ALLGEMEIN_NEGATIV = (
     "Wohnungszähler dem falschen Hauptzähler zugeordnet. Prüfen Sie die "
     "Stände und die Zuordnung der Zähler."
 )
+#: Ein Verbrauch braucht zwei Staende. Fehlen sie dem Hauptzaehler, liegt es
+#: nicht an den Ablesetagen; dieselbe Kennung, eine andere Ursache.
+FOLGE_NACH_WOHNUNGEN = (
+    "Verteilt wird nach den Wohnungszählern, zusammen höchstens der Rechnungsbetrag.")
+FOLGE_NICHTS_VERTEILT = "Die Rechnung wird nicht verteilt."
+FOLGE_ALLGEMEIN_UNBEKANNT = "Ein Allgemeinanteil lässt sich deshalb nicht berechnen."
+HINWEIS_HAUPTZAEHLER_OHNE_STAENDE = (
+    "W-ZAEHLER-ALLGEMEIN-NEGATIV · Für „{kategorie}“ fehlen Zählerstände: Beim "
+    "Hauptzähler {zaehler} ist {erfasst} erfasst, für einen Verbrauch sind mindestens "
+    "zwei nötig. {folge} Tragen Sie die Stände des Hauptzählers nach und erstellen Sie die Abrechnung erneut."
+)
 
 #: Hat eine Wohnung mehrere Zaehler derselben Kostenart, zaehlt ihr
 #: Verbrauch zusammen. Ein Zaehler mit anderer Masse als der erste der
@@ -4479,11 +4490,15 @@ def rechne(vorgang: Vorgang) -> dict:
                     # gerechnet: der Betrag wird nach Wertanteil auf die
                     # Tarife gesplitet, und jeder Verbrauchstraeger zahlt
                     # mit dem Preis seines Registers. Basis ist die Menge
-                    # des Rechnungszeitraums -- derselbe Preisfuss wie beim
-                    # Mischpreis. Fuellt ``tarifpreise`` (NULL, NULL)
+                    # des Rechnungszeitraums. Gibt ``tarifpreise`` (None, None)
                     # zurueck, gilt der Einheitstarif weiter.
-                    # Der Preisfuss gilt dann je Register. Ob es ein Dualtarif
-                    # ist, sagt allein der Hauptzaehler.
+                    # Den Betrag teilt der Hauptzaehler auf die Tarife auf,
+                    # der Preisfuss gilt danach je Register: misst nur der
+                    # Niedertarif zu viel, bleibt der Preis des Hochtarifs.
+                    # Ohne Verbrauch am Hauptzaehler teilen die Wohnungen
+                    # auf, wie ganz ohne Hauptzaehler. Misst er nur einen
+                    # Tarif, bleibt es beim Mischpreis: sonst waere der
+                    # Strom im anderen Tarif kostenlos.
                     unter = [verbrauch_in(m, inv.beginn, inv.ende_grenze)
                              for m in all_sub_meters]
                     sum_sub_consumption = sum(d['consumption'] for d in unter)
@@ -4493,11 +4508,19 @@ def rechne(vorgang: Vorgang) -> dict:
                                           sum(dec(d['consumption']) for d in unter)))
                     fuss_ht, fuss_nt = haupt_ht, haupt_nt = (
                         dec(rechnung_main_detail['ht']), dec(rechnung_main_detail['nt']))
-                    if haupt_ht > 0 and haupt_nt > 0:
+                    ohne_hauptmenge = haupt_ht <= 0 and haupt_nt <= 0
+                    if ohne_hauptmenge or (haupt_ht > 0 and haupt_nt > 0):
                         fuss_ht = max(haupt_ht, sum(dec(d['ht']) for d in unter))
                         fuss_nt = max(haupt_nt, sum(dec(d['nt']) for d in unter))
+                    teil_ht, teil_nt = (
+                        (fuss_ht, fuss_nt) if ohne_hauptmenge else (haupt_ht, haupt_nt))
                     preis_ht_eff, preis_nt_eff = tarifpreise(
-                        inv.betrag, fuss_ht, fuss_nt, inv.preis_ht, inv.preis_nt)
+                        inv.betrag, teil_ht, teil_nt, inv.preis_ht, inv.preis_nt)
+                    if preis_ht_eff is not None:
+                        if fuss_ht > teil_ht:
+                            preis_ht_eff = preis_ht_eff * teil_ht / fuss_ht
+                        if fuss_nt > teil_nt:
+                            preis_nt_eff = preis_nt_eff * teil_nt / fuss_nt
                     wohnungen_darueber = (
                         preisfuss > rechnung_main_consumption if preis_ht_eff is None
                         else (fuss_ht, fuss_nt) != (haupt_ht, haupt_nt))
@@ -4555,6 +4578,14 @@ def rechne(vorgang: Vorgang) -> dict:
                             f", gemessen in {abschnitte} Abschnitten zwischen gemeinsamen "
                             f"Ablesungen: {prozent} % des Allgemeinverbrauchs")
                     # NK-115: das Klemmen auf 0 wird benannt, je Abschnitt.
+                    if len(main_meter.staende) < 2:
+                        warnings.append(HINWEIS_HAUPTZAEHLER_OHNE_STAENDE.format(
+                            kategorie=cat.name, zaehler=_zaehlername(main_meter.nummer),
+                            erfasst="nur ein Stand" if main_meter.staende else "kein Stand",
+                            folge=(FOLGE_ALLGEMEIN_UNBEKANNT if billing_type != 'direkt'
+                                   else FOLGE_NACH_WOHNUNGEN if preisfuss > 0
+                                   else FOLGE_NICHTS_VERTEILT)))
+                        negativ = []
                     for a, e, register, roh_menge in negativ:
                         warnings.append(HINWEIS_ALLGEMEIN_NEGATIV.format(
                             kategorie=cat.name,
@@ -4731,7 +4762,9 @@ def rechne(vorgang: Vorgang) -> dict:
                     # liesse sich der Betrag damit nicht nachrechnen.
                     nenner = (f", verteilt nach der Summe aller Wohnungen "
                               f"({menge_text(sum_sub_consumption)} {unit})"
-                              if wohnungen_darueber and preis_ht_eff is None else "")
+                              if wohnungen_darueber and preis_ht_eff is None
+                              else ", verteilt je Tarif nach der Summe aller Wohnungen"
+                              if ohne_hauptmenge and preis_ht_eff is not None else "")
                     sub_items.append({
                         'type': 'eigenverbrauch',
                         'description': eigenverbrauch_text(

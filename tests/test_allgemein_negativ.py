@@ -354,6 +354,45 @@ def test_zweitarif_verteilt_genau_den_rechnungsbetrag(haupt):
     assert 'in mindestens einem Tarif' in _warnungen(zeilen[0])[0]
 
 
+def _zweitarif(haupt, anna, bert):
+    """Rechnung 1000 EUR, 0,30 EUR Hoch- und 0,20 EUR Niedertarif; ``haupt`` ist ein Zähler oder None."""
+    zaehler = (_jahr(11, *anna, wohnung_id=1), _jahr(12, *bert, wohnung_id=2))
+    vorgang = _vorgang(((haupt,) if haupt else ()) + zaehler, kat=STROM)
+    rechnung = replace(vorgang.rechnungen[0], preis_ht=Decimal('0.30'), preis_nt=Decimal('0.20'))
+    return _alle(replace(vorgang, rechnungen=(rechnung,)))
+
+
+@pytest.mark.parametrize('haupt, anna, bert, preise, erwartet', [
+    # Nur der Niedertarif misst zu viel: 30/38 der Rechnung durch 100 kWh,
+    # 8/38 durch 60 kWh. 20 kWh Hochtarif sind allgemein, je zur Hälfte.
+    ((100.0, 40.0), (60.0, 10.0), (20.0, 50.0), ('7.8947', '3.5088'), ['587.72', '412.28']),
+    # Nur der Hochtarif: 24/32 durch 100 kWh, 8/32 durch 40 kWh.
+    ((80.0, 40.0), (70.0, 10.0), (30.0, 30.0), ('7.5000', '6.2500'), ['587.50', '412.50']),
+    # Beide Tarife: 18/26 durch 80 kWh, 8/26 durch 60 kWh.
+    ((60.0, 40.0), (60.0, 10.0), (20.0, 50.0), ('8.6538', '5.1282'), ['570.51', '429.49']),
+])
+def test_zu_viel_in_einem_tarif_aendert_den_anderen_nicht(haupt, anna, bert, preise, erwartet):
+    """Der Hauptzähler teilt den Betrag auf die Tarife, geteilt wird je Tarif durch die größere Menge."""
+    zeilen = _zweitarif(_jahr(10, *haupt, haupt=True), anna, bert)
+    details = zeilen[0]['line_items'][0]['meter_details']
+
+    assert (details['preis_ht'], details['preis_nt']) == tuple(Decimal(p) for p in preise)
+    assert [z['total_amount'] for z in zeilen] == [Decimal(b) for b in erwartet]
+
+
+@pytest.mark.parametrize('haupt', [
+    pytest.param(lambda: _jahr(10, 0.0, 0.0, haupt=True), id='steht'),
+    pytest.param(lambda: _zaehler(10, STROM, (), haupt=True), id='ohne Stände'),
+])
+def test_zweitarif_ohne_hauptzaehlermenge_rechnet_wie_ohne_hauptzaehler(haupt):
+    """Anna 60 + 10 kWh, Bert 20 + 50 kWh: je Tarif, nicht zum Mischpreis von 500 EUR je Mieter."""
+    betraege = [z['total_amount'] for z in _zweitarif(haupt(), (60.0, 10.0), (20.0, 50.0))]
+
+    # 24 von 36 der Rechnung durch 80 kWh = 8,3333; 12 von 36 durch 60 kWh = 5,5556
+    assert betraege == [Decimal('555.56'), Decimal('444.44')]
+    assert betraege == [z['total_amount'] for z in _zweitarif(None, (60.0, 10.0), (20.0, 50.0))]
+
+
 def test_teilabrechnungen_ergeben_zusammen_die_rechnung():
     """Zwei Halbjahre ergeben dasselbe wie das ganze Jahr."""
     zaehler = (_jahr(10, 100.0, haupt=True), _jahr(11, 60.0, wohnung_id=1),
@@ -394,7 +433,55 @@ def test_hauptzaehler_ohne_staende_verteilt_nach_den_wohnungszaehlern():
                              _jahr(12, 40.0, wohnung_id=2))))
 
     assert [z['total_amount'] for z in zeilen] == [Decimal('600.00'), Decimal('400.00')]
-    assert _warnungen(zeilen[0])
+
+
+@pytest.mark.parametrize('staende, erfasst', [
+    ((), 'kein Stand'),
+    ((Stand(JAHR_BEGINN, 100.0),), 'nur ein Stand'),
+])
+@pytest.mark.parametrize('profil, anna, bert, folge', [
+    ('direkt', 60.0, 40.0, 'Verteilt wird nach den Wohnungszählern'),
+    ('direkt', 0.0, 0.0, 'Die Rechnung wird nicht verteilt'),
+    ('nur_allgemein', 60.0, 40.0, 'Ein Allgemeinanteil lässt sich'),
+])
+def test_warnung_nennt_fehlende_staende_des_hauptzaehlers(staende, erfasst, profil, anna, bert, folge):
+    """Ohne zwei Stände hat der Hauptzähler keinen Verbrauch; am Ablesetag liegt es dann nicht."""
+    vorgang = _vorgang((_zaehler(10, WASSER, staende, haupt=True),
+                        _jahr(11, anna, wohnung_id=1), _jahr(12, bert, wohnung_id=2)))
+    warnungen = _warnungen(rechne(replace(vorgang, profile={WASSER.id: profil})))
+
+    assert len(warnungen) == 1
+    assert 'fehlen Zählerstände' in warnungen[0]
+    assert f'ist {erfasst} erfasst' in warnungen[0]
+    assert folge in warnungen[0]
+    assert 'an verschiedenen Tagen' not in warnungen[0]
+
+
+def test_zweitarif_ohne_staende_am_hauptzaehler_nennt_den_preisfuss_im_nachweis():
+    """Den Hauptzähler zeigt der Nachweis dann nicht; ohne den Zusatz fehlte die Grundlage."""
+    zeile = _zweitarif(_zaehler(10, STROM, (), haupt=True), (60.0, 10.0), (20.0, 50.0))[0]
+
+    assert 'verteilt je Tarif nach der Summe aller Wohnungen' in str(zeile['line_items'][0]['sub_items'])
+
+
+@pytest.mark.parametrize('haupt', [(100.0, 0.0), (0.0, 100.0)])
+def test_hauptzaehler_mit_nur_einem_tarif_bleibt_beim_mischpreis(haupt):
+    """Er teilt den Betrag nicht auf Tarife auf: 1000 EUR durch 140 kWh, je Wohnung 70 kWh."""
+    zeilen = _zweitarif(_jahr(10, *haupt, haupt=True), (60.0, 10.0), (20.0, 50.0))
+
+    assert [z['total_amount'] for z in zeilen] == [Decimal('500.00')] * 2
+
+
+@pytest.mark.parametrize('haupt', [(100.0, 40.0), (0.0, 0.0)])
+def test_zweitarif_mit_leerer_wohnung_ergibt_die_rechnung(haupt):
+    """Berts Wohnung steht leer, seinen Teil trägt der Vermieter."""
+    vorgang = _vorgang((_jahr(10, *haupt, haupt=True), _jahr(11, 60.0, 10.0, wohnung_id=1),
+                        _jahr(12, 20.0, 50.0, wohnung_id=2)), kat=STROM)
+    rechnung = replace(vorgang.rechnungen[0], preis_ht=Decimal('0.30'), preis_nt=Decimal('0.20'))
+    ergebnis = rechne(replace(vorgang, rechnungen=(rechnung,),
+                              mieter_der_immobilie=vorgang.mieter_der_immobilie[:1]))
+
+    assert ergebnis['total_amount'] + ergebnis['landlord_share']['total_amount'] == Decimal('1000.00')
 
 
 def test_gleichstand_gilt_trotz_gleitkomma_nicht_als_mehr():
