@@ -678,7 +678,8 @@ class TenantBillingReport(db.Model):
     end_date = db.Column(db.Date, nullable=False)
     created_at = db.Column(db.Date, nullable=False, default=date.today)
     # Fristen des § 556 Abs. 3 BGB (R-FRIST-02, NK-054). frist_ende ist der
-    # letzte gültige Tag der Abrechnungsfrist (AZ-Ende + 12 Monate) und wird
+    # letzte gültige Tag der Abrechnungsfrist (AZ-Ende + 12 Monate, nach
+    # einem Auszug: Ende des Abrechnungsjahres, ``fristbezug``) und wird
     # bei der Erzeugung gesetzt; NULL gibt es seit der Wanderung nicht mehr.
     # zugestellt_am ist die ehrliche Korrektur: maßgeblich ist der Zugang
     # beim Mieter, nicht das Erstellungsdatum -- die Software kann nur das

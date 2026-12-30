@@ -133,7 +133,8 @@ Ab dann zeigt die App zwei Fristen (Par. 556 Abs. 3 BGB):
 
 - **Nachforderungsfrist**: Die Abrechnung muss dem Mieter spätestens zwölf Monate nach
   Ende des Abrechnungszeitraums zugehen. Kommt sie später, können Sie eine Nachzahlung in
-  der Regel nicht mehr verlangen.
+  der Regel nicht mehr verlangen. Zieht ein Mieter mitten im Jahr aus, zählt das Ende des
+  Abrechnungsjahres, nicht der Auszugstag.
 - **Einwendungsfrist**: Der Mieter kann bis zwölf Monate nach Zugang Einwände erheben.
 
 ### Eine Abrechnung korrigieren

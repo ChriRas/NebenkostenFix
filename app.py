@@ -320,7 +320,7 @@ from nebenkostenfix import zeitleiste
 # den gleichnamigen Feldern; der Plural sagt, dass es der Kern ist.
 from nebenkostenfix import anschrift as anschriften
 from nebenkostenfix.zeitraum import ein_jahr_nach, grenze, letzter_tag, tage
-from nebenkostenfix.frist import frist_status, einwendungsfrist, zustellwarnung
+from nebenkostenfix.frist import frist_ende, frist_status, einwendungsfrist, zustellwarnung
 from nebenkostenfix.heizung import (
     ABLESUNG, ABLESUNGSARTEN, HEIZUNG, VERBUNDEN, WARMWASSER,
     WW_ZAEHLER, KOSTENARTEN as HEIZKOSTENARTEN,
@@ -1988,7 +1988,7 @@ def _fristen(heute):
             continue
         kaltmiete_je_mieter[s.tenant_id] = s
     return fristenkalender.termine(
-        [(r.id, r.tenant.name, r.frist_ende, r.zugestellt_am) for r in berichte],
+        [(r.id, r.tenant.name, _fristende(r), r.zugestellt_am) for r in berichte],
         list(letzte.values()),
         [(s.id, s.tenant.name, s.gueltig_ab, s.betrag) for s in VorauszahlungSoll.query.all()
          if s.tenant.gesperrt_bis is None
@@ -4107,14 +4107,30 @@ def _zeitraum_tiles(tenant_id, s_date, e_date, category_ids):
     return tiles
 
 
-def _frist_tiles(e_date):
+def _fristbezug(tenant_id, s_date, e_date):
+    """Ab wann die Abrechnungsfrist laeuft; ein Auszug verkuerzt sie nicht."""
+    from nebenkostenfix.zeitraumvorschlag import fristbezug
+    return fristbezug(db.session.get(Tenant, tenant_id), s_date, e_date)
+
+
+def _fristende(report):
+    """Das Fristende einer gespeicherten Abrechnung.
+
+    Neu gerechnet statt gelesen: Bis 0.27.0 wurde nach einem Auszug ab dem
+    Auszugstag gerechnet und so gespeichert. Auch ein spaeter berichtigter
+    Auszug oder ein geaendertes Abrechnungsjahr zaehlt damit sofort.
+    """
+    return frist_ende(_fristbezug(report.tenant_id, report.start_date, report.end_date))
+
+
+def _frist_tiles(bezug):
     """Vorpruefungskachel zur Abrechnungsfrist (R-FRIST-02, NK-054).
 
     Die Software blockiert nie, sie vermerkt: auch nach Ablauf der Frist
     darf die Abrechnung erzeugt werden. Die Kachel erscheint nur, wenn es
     etwas zu sagen gibt.
     """
-    stand = frist_status(e_date)
+    stand = frist_status(bezug)
     if stand['warnung'] is None:
         return []
     return [_pruefkachel(
@@ -4190,7 +4206,7 @@ def billing_preflight():
     result['checks'] = result['checks'] + _vertauschte_rechnungen_tiles(tenant_id)
     result['checks'] = (result['checks']
                         + _zeitraum_tiles(tenant_id, s_date, e_date, category_ids)
-                        + _frist_tiles(e_date))
+                        + _frist_tiles(_fristbezug(tenant_id, s_date, e_date)))
     if ueberlaenge:
         result['checks'].append(_pruefkachel(
             'Zeitraum', '§ 556 Abs. 3 BGB', 'warning', False, ueberlaenge))
@@ -4252,8 +4268,9 @@ def generate_bill():
     # Zeitraums bekommt den eigenen Hinweis dazu (frist_status). Massgeblich
     # ist heute: An dem Tag, an dem sie festgeschrieben wird, entsteht sie
     # (created_at), ein eigenes Datum hat sie nicht.
+    bezug = _fristbezug(tenant_id, s_date, e_date)
     stand = frist_status(
-        e_date, nachberechnung_mit_nachforderung=(
+        bezug, nachberechnung_mit_nachforderung=(
             ursprung is not None and bill_data['balance'] > 0))
     bill_data['frist_ende'] = stand['frist_ende'].isoformat()
     bill_data['frist_ueberschritten'] = stand['ueberschritten']
@@ -4301,7 +4318,7 @@ def finalize_bill():
     # Die Frist gehoert in das Erzeugungsprotokoll (R-FRIST-02, NK-054):
     # ueberschritten heisst nicht abgelehnt, aber der Vermieter liest nach,
     # was die Software gewusst hat.
-    stand = frist_status(e_date)
+    stand = frist_status(_fristbezug(tenant_id, s_date, e_date))
     if stand['ueberschritten']:
         protokoll.warning(
             'Frist ueberschritten: Abrechnung fuer Mieter %s, Zeitraum bis '
@@ -4323,7 +4340,7 @@ def finalize_bill():
         s_date, e_date = ursprung.start_date, ursprung.end_date
         start_date, end_date = s_date.isoformat(), e_date.isoformat()
         category_ids = list(kategorien)
-        stand = frist_status(e_date)
+        stand = frist_status(_fristbezug(tenant_id, s_date, e_date))
 
     # --- Dual-PDF overlap logic ---
     # Find existing report for the same tenant + period. Eine Nachberechnung
@@ -5035,11 +5052,12 @@ def zustellung_melden(id):
     # obwohl die Erzeugung noch rechtzeitig war -- erst hier ist das
     # bekannt. Die Warnung ist informativ (R-FRIST-03) und wird nicht
     # gespeichert; sie gilt für die Antwort, nicht für den Datensatz.
-    warnung = zustellwarnung(datum, report.end_date)
+    warnung = zustellwarnung(
+        datum, _fristbezug(report.tenant_id, report.start_date, report.end_date))
     return jsonify({
         'message': 'Zustellung gespeichert.',
         'zugestellt_am': datum.isoformat(),
-        'frist_ende': report.frist_ende.isoformat(),
+        'frist_ende': _fristende(report).isoformat(),
         'einwendungsfrist_ende': einwendungsfrist(datum).isoformat(),
         'warnung': warnung,
     }), 200
@@ -5166,8 +5184,7 @@ def get_billing_report_details(id):
             'end_date': report.end_date.isoformat(),
             'zugestellt_am': (report.zugestellt_am.isoformat()
                               if report.zugestellt_am else None),
-            'frist_ende': (report.frist_ende.isoformat()
-                           if report.frist_ende else None),
+            'frist_ende': _fristende(report).isoformat(),
             # Die Einwendungsfrist des Mieters (R-FRIST-03), informativ:
             # gerechnet wird im Regelwerk, nicht in der Oberflaeche.
             'einwendungsfrist_ende': (
@@ -5566,9 +5583,9 @@ def korrektur_vorschau(id):
     # Fristende nur, wenn der Vermieter die Verspaetung nicht zu vertreten hat.
     # Die Software warnt und entscheidet das nicht.
     frist_warnung = None
-    if richtung == 'zulasten' and report.frist_ende and date.today() > report.frist_ende:
+    if richtung == 'zulasten' and date.today() > _fristende(report):
         frist_warnung = (
-            f'Die Frist für Nachforderungen endete mit Ablauf des {report.frist_ende:%d.%m.%Y} '
+            f'Die Frist für Nachforderungen endete mit Ablauf des {_fristende(report):%d.%m.%Y} '
             '(§ 556 Abs. 3 S. 3 BGB). Den Mehrbetrag zulasten des Mieters können Sie nur '
             'noch verlangen, wenn Sie die Verspätung nicht zu vertreten haben.')
     return jsonify({

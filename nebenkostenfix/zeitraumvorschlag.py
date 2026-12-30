@@ -142,6 +142,21 @@ def _jahresende(beginn: date, monat: int, tag: int) -> date:
     return date(start.year + 1, monat, tag) - EIN_TAG
 
 
+def fristbezug(t, start: date, ende: date) -> date:
+    """Der Tag, ab dem die Abrechnungsfrist für ``start`` bis ``ende`` läuft.
+
+    § 556 Abs. 3 S. 2 BGB meint das Ende des Abrechnungszeitraums, und der
+    gehört zum Haus: Endet die Abrechnung mit dem Auszug, zählt das Ende des
+    Abrechnungsjahres. In allen anderen Fällen bleibt es bei ``ende``, auch
+    über einen Jahreswechsel hinweg -- für den älteren Teil liefe die Frist
+    sonst zu lang.
+    """
+    if ende != t.move_out_date:
+        return ende
+    monat, tag, _ = jahresbeginn(t.apartment.property)
+    return max(ende, _jahresende(start, monat, tag))
+
+
 def abgerechnet_bis(t) -> date | None:
     """Bis wann dieser Mieter abgerechnet ist (F-127).
 
@@ -452,5 +467,6 @@ def vorschlag(tenant_id: int, heute: date) -> dict:
     elif not auszug and ende < ziel:
         gruende.append(f'Den Rest ab {_d(ende + EIN_TAG)} rechnen Sie mit dem '
                        'nächsten Zeitraum ab.')
-    gruende.append(f'Zustellen bis spätestens {_d(frist_ende(ende))} (§ 556 Abs. 3 BGB).')
+    gruende.append(f'Zustellen bis spätestens {_d(frist_ende(fristbezug(t, beginn, ende)))} '
+                   '(§ 556 Abs. 3 BGB).')
     return {'beginn': beginn.isoformat(), 'ende': ende.isoformat(), 'gruende': gruende}
